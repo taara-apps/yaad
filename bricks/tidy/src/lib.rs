@@ -64,6 +64,56 @@ fn sharpness(grey: &[f64]) -> f64 {
     edges.iter().map(|e| (e - mean).powi(2)).sum::<f64>() / edges.len() as f64
 }
 
+/// How blurry the sharpest part of a photo is: near 0 when it is sharp to the
+/// last pixel, near 1 when nothing is. `None` when there is too little in the
+/// picture to tell, such as a clear sky. Give it the photo with 512 pixels on
+/// its long side: less hides the blur, and more shows what nobody sees.
+pub fn blur(rgb: &[u8], width: usize) -> Option<f64> {
+    const TILE: usize = 48;
+    let height = rgb.len() / 3 / width.max(1);
+    let grey: Vec<f32> = rgb.chunks_exact(3).map(|p| (77.0 * f32::from(p[0]) + 150.0 * f32::from(p[1]) + 29.0 * f32::from(p[2])) / 256.0).collect();
+    let (soft, softer) = { let a = smooth(&grey, width, height, 1); let b = smooth(&a, width, height, 2); (a, b) };
+    let mut tiles = Vec::new();
+    for y in (4..height.saturating_sub(TILE + 4)).step_by(TILE / 2) {
+        for x in (4..width.saturating_sub(TILE + 4)).step_by(TILE / 2) {
+            let (mut fine, mut coarse) = (0.0f32, 0.0f32);
+            for row in y..y + TILE {
+                for i in row * width + x..row * width + x + TILE {
+                    fine += (grey[i] - soft[i]).powi(2);
+                    coarse += (soft[i] - softer[i]).powi(2);
+                }
+            }
+            // Something must be there to be sharp.
+            if coarse > 6.0 * (TILE * TILE) as f32 {
+                tiles.push(f64::from(fine / coarse).sqrt());
+            }
+        }
+    }
+    if tiles.len() < 4 {
+        return None;
+    }
+    tiles.sort_by(f64::total_cmp);
+    // Not the very sharpest: that can be a date or a frame.
+    Some((1.0 - tiles[tiles.len() * 19 / 20]).clamp(0.0, 1.0))
+}
+
+/// The mean of the pixels around each, `n` to all sides, twice.
+fn smooth(grey: &[f32], width: usize, height: usize, n: usize) -> Vec<f32> {
+    let pass = |from: &[f32], step: usize, len: usize, lines: usize, next: usize| {
+        let mut to = vec![0.0; from.len()];
+        for l in 0..lines {
+            for i in 0..len {
+                let (a, b) = (i.saturating_sub(n), (i + n).min(len - 1));
+                to[l * next + i * step] = (a..=b).map(|k| from[l * next + k * step]).sum::<f32>() / (b - a + 1) as f32;
+            }
+        }
+        to
+    };
+    let across = |f: &[f32]| pass(f, 1, width, height, width);
+    let down = |f: &[f32]| pass(f, width, height, width, 1);
+    down(&across(&down(&across(grey))))
+}
+
 fn colours(rgb: &[u8]) -> Vec<&'static str> {
     let mut count: Vec<(&'static str, usize)> = Vec::new();
     for name in rgb.chunks_exact(3).filter_map(|p| colour(p[0], p[1], p[2])) {
