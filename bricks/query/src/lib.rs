@@ -311,6 +311,13 @@ pub fn read(text: &str, names: &Names) -> Vec<Chip> {
     for c in COLOURS {
         take(Kind::Colour, c, c);
     }
+    // One name is enough, if only one person has it.
+    for w in words.iter().filter(|w| w.chars().count() > 1 && !SMALL.contains(&w.as_str())) {
+        let mut those = names.people.iter().filter(|n| split(n).contains(w));
+        if let (Some(n), None) = (those.next(), those.next()) {
+            take(Kind::Person, n, w);
+        }
+    }
     for (i, w) in words.iter().enumerate() {
         if !used[i] && !SMALL.contains(&w.as_str()) {
             chips.push(Chip { kind: Kind::Word, value: w.clone(), words: i..i + 1 });
@@ -353,7 +360,9 @@ pub fn matches(chip: &Chip, photo: &Facts) -> bool {
             }
         }
         Kind::Type => photo.types.contains(&chip.value.as_str()),
-        Kind::Word => photo.words.to_lowercase().contains(&chip.value),
+        Kind::Word => {
+            photo.words.to_lowercase().contains(&chip.value) || photo.people.iter().any(|n| split(n).contains(&chip.value))
+        }
     };
     fits || said()
 }
@@ -407,6 +416,19 @@ mod tests {
         assert!(finds("march", &photo(3, "x.jpg")));
         assert!(!finds("march", &photo(8, "marching.jpg")));
         assert!(!finds("may", &photo(8, "you may see")));
+    }
+
+    #[test]
+    fn one_name_of_a_person_is_enough() {
+        let people = ["Asha Rao", "Kabir Rao", "April Jones"].map(String::from).to_vec();
+        let names = Names { people, ..Names::default() };
+        let say = |q: &str| read(q, &names).into_iter().map(|c| (c.kind, c.value)).collect::<Vec<_>>();
+        assert_eq!(say("asha"), [(Kind::Person, "Asha Rao".into())]);
+        assert_eq!(say("asha rao"), [(Kind::Person, "Asha Rao".into())]);
+        assert_eq!(say("april"), [(Kind::Time, "April".into())]);
+        let photo = |n: usize| Facts { people: &names.people[n..=n], ..Facts::default() };
+        let rao = read("rao", &names);
+        assert!(matches(&rao[0], &photo(0)) && matches(&rao[0], &photo(1)) && !matches(&rao[0], &photo(2)));
     }
 
     #[test]
