@@ -696,6 +696,14 @@ impl Ui {
     }
 
     fn actions(self: &Rc<Self>) {
+        // A dialog opened from the menu gives the focus back to the menu, which
+        // is closed by then, and no key would work.
+        self.window.connect_visible_dialog_notify(|w| {
+            if w.visible_dialog().is_none() {
+                let w = w.clone();
+                glib::idle_add_local_once(move || GtkWindowExt::set_focus(&w, gtk::Widget::NONE));
+            }
+        });
         let act = |name: &str, keys: &[&str], f: fn(&Rc<Ui>)| {
             let a = gio::SimpleAction::new(name, None);
             let me = self.clone();
