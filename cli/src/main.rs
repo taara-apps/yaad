@@ -13,6 +13,7 @@ const HELP: &str = "Yaad's bricks, one at a time.
   yaad-brick query WORDS…           how a search is understood
   yaad-brick model check FOLDER     is this a model Yaad can use? (runs nothing)
   yaad-brick model try FOLDER PHOTO what the model says about a photo
+  yaad-brick update                 is there a newer Yaad? (asks github.com)
 ";
 
 fn main() -> ExitCode {
@@ -54,6 +55,10 @@ fn run(args: &[&str]) -> Result<(), String> {
                 println!("{}\t{}", c.kind.name(), c.value);
             }
         }
+        ["update"] => match yaad_update::newer(yaad_update::RELEASES, env!("CARGO_PKG_VERSION"))? {
+            Some(r) => println!("{}\t{}\n{}", r.version, r.date, r.news.join("\n")),
+            None => println!("{} is the newest version", env!("CARGO_PKG_VERSION")),
+        },
         ["model", "check", folder] => {
             let p = pack(folder)?;
             println!("{} ({})\ndoes\t{:?}\nprogram\t{}", p.name, p.id, p.does, p.is_program());

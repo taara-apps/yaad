@@ -16,3 +16,4 @@ yaad-query = { path = "../bricks/query" }
 yaad-scan = { path = "../bricks/scan" }
 yaad-thumb = { path = "../bricks/thumb" }
 yaad-tidy = { path = "../bricks/tidy" }
+yaad-update = { path = "../bricks/update" }
