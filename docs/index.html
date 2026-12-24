@@ -155,21 +155,23 @@
 <section>
   <div class="head"><h2>What’s there, and what isn’t yet</h2><p>Yaad is in alpha. Keep a backup of your photos, and don’t make it your only photo app. An update may lose your albums and favourites.</p></div>
   <div class="cols">
-    <div><h3>Works now</h3><ul><li>Timeline, favourites and folders</li><li>Albums, groups and smart albums</li><li>Search that forgives typing mistakes</li><li>Tags, captions and text, with a model you add</li><li>JPEG, HEIC, AVIF, PNG, WebP, GIF, TIFF and BMP</li><li>Camera RAW, as one photo with its JPEG</li></ul></div>
-    <div><h3>Missing</h3><ul><li>Videos and Live Photos</li><li>Pets</li><li>Places on a map</li><li>Memories</li><li>The editor, import and sharing</li><li>Clean-up and the locked album</li></ul></div>
+    <div><h3>Works now</h3><ul><li>Timeline, favourites and folders</li><li>Albums, groups and smart albums</li><li>Search that forgives typing mistakes</li><li>Tags, captions and text, with a model you add</li><li>JPEG, HEIC, AVIF, PNG, WebP, GIF, TIFF and BMP</li><li>Camera RAW, as one photo with its JPEG</li><li>Videos and Live Photos</li></ul></div>
+    <div><h3>Missing</h3><ul><li>Pets</li><li>Places on a map</li><li>Memories</li><li>The editor, import and sharing</li><li>Clean-up and the locked album</li></ul></div>
   </div>
 </section>
 
 <section class="grain gold build" id="build">
   <div class="two">
     <div><img src="icon.svg" width="84" height="84" alt=""><h2 style="margin:16px 0">Build it and try it</h2>
-      <p>There are no packages yet. You need GTK 4.14, libadwaita 1.5 and Rust 1.95 or later. If your system’s Rust is older, get it from <a href="https://rustup.rs">rustup.rs</a>.</p>
+      <p>There are no packages yet. You need GTK 4.14, libadwaita 1.5, GStreamer 1.24 and Rust 1.95 or later. If your system’s Rust is older, get it from <a href="https://rustup.rs">rustup.rs</a>.</p>
       <p>Yaad opens the photos in ~/Pictures. You can choose another folder in Preferences.</p>
       <p>Something broken? <a href="https://github.com/taara-apps/yaad/issues">Open an issue</a>.</p></div>
     <div class="in">
       <div class="seg" role="group" aria-label="System" id="systems"><button type="button" aria-pressed="true" data-os="ubuntu">Ubuntu, Debian</button><button type="button" aria-pressed="false" data-os="fedora">Fedora</button></div>
-      <pre class="code" id="commands" tabindex="0"><span id="need">sudo apt install build-essential pkg-config \
-  libgtk-4-dev libadwaita-1-dev</span>
+      <pre class="code" id="commands" tabindex="0"><span id="need">sudo apt install build-essential cmake nasm pkg-config \
+  libgtk-4-dev libadwaita-1-dev \
+  libgstreamer-plugins-base1.0-dev \
+  libgtk-4-media-gstreamer gstreamer1.0-libav</span>
 git clone https://github.com/taara-apps/yaad
 cd yaad
 cargo run --release</pre>

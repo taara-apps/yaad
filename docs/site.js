@@ -57,8 +57,8 @@
   });
 
   const need = {
-    ubuntu: "sudo apt install build-essential pkg-config \\\n  libgtk-4-dev libadwaita-1-dev",
-    fedora: "sudo dnf install gcc gtk4-devel \\\n  libadwaita-devel",
+    ubuntu: "sudo apt install build-essential cmake nasm pkg-config \\\n  libgtk-4-dev libadwaita-1-dev \\\n  libgstreamer-plugins-base1.0-dev \\\n  libgtk-4-media-gstreamer gstreamer1.0-libav",
+    fedora: "sudo dnf install gcc cmake nasm gtk4-devel \\\n  libadwaita-devel gstreamer1-plugins-base-devel",
   };
   choose($("#systems"), ({ os }) => { $("#need").textContent = need[os]; });
   const copy = $("#copy");

@@ -32,6 +32,7 @@ when you empty it, the file moves to the computer's own Trash.
 - Search in your own words, such as "dog in the snow". It needs a download of 358 MB, which starts when
   you ask for it. Photos and searches stay on your computer. It understands English best
 - A photo view with zoom and the camera's details
+- Videos, in the timeline and on a page of their own. A Live Photo is one photo, and you can play it
 - A check for new versions, when you ask or once a day. It is off until you turn it on
 - Light and dark styles, and layouts for phones and tablets
 - People: Yaad groups the faces in your photos, and you give the names. It needs a download of 39 MB,
@@ -45,7 +46,7 @@ photo, and you can look at each of them.
 
 ## What's missing
 
-HDR photos, videos, Live Photos, pets, places on a map, memories, clean-up,
+HDR photos, trimming a video, pets, places on a map, memories, clean-up,
 import, sharing, the editor and the locked album. Yaad tells you about a new version, but doesn't
 install it. You can't correct a photo's date or place yet either.
 
@@ -53,14 +54,18 @@ If something breaks, please [open an issue](https://github.com/taara-apps/yaad/i
 
 ## Build
 
-You need GTK 4.14, libadwaita 1.5 and Rust 1.95, or later versions of them.
+You need GTK 4.14, libadwaita 1.5, GStreamer 1.24 and Rust 1.95, or later versions of them.
 
 ```sh
-sudo apt install build-essential cmake nasm pkg-config libgtk-4-dev libadwaita-1-dev   # Ubuntu 24.04, Debian 13
-sudo dnf install gcc cmake nasm gtk4-devel libadwaita-devel                            # Fedora
+sudo apt install build-essential cmake nasm pkg-config libgtk-4-dev libadwaita-1-dev \
+  libgstreamer-plugins-base1.0-dev libgtk-4-media-gstreamer gstreamer1.0-libav   # Ubuntu 24.04, Debian 13
+sudo dnf install gcc cmake nasm gtk4-devel libadwaita-devel gstreamer1-plugins-base-devel   # Fedora
 scripts/get-onnxruntime.sh   # 13 MB from GitHub, runs the models you add
 cargo run --release
 ```
+
+Videos play with the codecs that GStreamer finds on your computer. If one is missing, Yaad says so. On
+Ubuntu and Debian most are in `gstreamer1.0-libav`; Fedora leaves some out.
 
 HEIC photos use HEVC, which has patents in some countries. To build Yaad without it, add
 `--no-default-features`.
