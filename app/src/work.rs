@@ -497,28 +497,12 @@ pub struct Limits {
 
 /// Is this a bad time for the models?
 fn later(plugged: bool) -> bool {
-    gentle::resting() || (plugged && !on_mains())
+    gentle::resting() || (plugged && !yaad_choose::plugged_in())
 }
 
 /// Is the processor too hot for more work, or, if it was, still?
 fn hot(was: bool) -> bool {
     yaad_choose::Heat::here().is_some_and(|h| h.pause(was))
-}
-
-/// Is the charger in? A computer without a battery is always plugged in.
-fn on_mains() -> bool {
-    let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default().trim().to_owned();
-    let mut battery = false;
-    for supply in std::fs::read_dir("/sys/class/power_supply").into_iter().flatten().flatten() {
-        let at = |f: &str| read(supply.path().join(f));
-        match at("type").as_str() {
-            "Mains" | "USB" if at("online") == "1" => return true,
-            // A mouse has a battery too.
-            "Battery" if at("scope") != "Device" => battery |= at("status") == "Discharging",
-            _ => {}
-        }
-    }
-    !battery
 }
 
 #[cfg(test)]

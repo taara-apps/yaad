@@ -136,6 +136,25 @@ impl Heat {
     }
 }
 
+/// Is the charger in? A computer without a battery is always plugged in.
+pub fn plugged_in() -> bool {
+    charger(Path::new("/sys/class/power_supply"))
+}
+
+fn charger(supplies: &Path) -> bool {
+    let mut empties = false;
+    for supply in std::fs::read_dir(supplies).into_iter().flatten().flatten() {
+        let says = |f: &str| std::fs::read_to_string(supply.path().join(f)).unwrap_or_default().trim().to_owned();
+        match says("type").as_str() {
+            "Mains" | "USB" if says("online") == "1" => return true,
+            // A mouse has a battery too.
+            "Battery" if says("scope") != "Device" => empties |= says("status") == "Discharging",
+            _ => {}
+        }
+    }
+    !empties
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +182,30 @@ mod tests {
         put("hwmon/hwmon1/temp3_input", "72000\n");
         put("hwmon/hwmon1/temp3_crit", "90000\n");
         assert_eq!(Heat::read(&d), Some(Heat { now: 72.0, hot: 75.0 }));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn knows_if_the_charger_is_in() {
+        let d = std::env::temp_dir().join(format!("yaad-charger-{}", std::process::id()));
+        let put = |f: &str, t: &str| {
+            let f = d.join(f);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, t).unwrap();
+        };
+        assert!(charger(&d), "no battery");
+        put("mouse/type", "Battery\n");
+        put("mouse/scope", "Device\n");
+        put("mouse/status", "Discharging\n");
+        assert!(charger(&d), "only the mouse has one");
+        put("BAT0/type", "Battery\n");
+        put("BAT0/status", "Discharging\n");
+        assert!(!charger(&d));
+        put("AC/type", "Mains\n");
+        put("AC/online", "0\n");
+        assert!(!charger(&d));
+        put("AC/online", "1\n");
+        assert!(charger(&d));
         std::fs::remove_dir_all(d).unwrap();
     }
 
