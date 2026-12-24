@@ -316,12 +316,19 @@ impl Ui {
         });
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&layers));
+        let (width, height, maximized) = settings.window.unwrap_or_else(|| {
+            // Not larger than a small laptop's screen, with its bars.
+            let screen = gtk::gdk::Display::default().and_then(|d| d.monitors().item(0).and_downcast::<gtk::gdk::Monitor>());
+            let (w, h) = screen.map_or((1280, 860), |m| (m.geometry().width() * 9 / 10, m.geometry().height() * 17 / 20));
+            (w.min(1280), h.min(860), false)
+        });
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Yaad")
             .icon_name(crate::APP_ID)
-            .default_width(1280)
-            .default_height(860)
+            .default_width(width)
+            .default_height(height)
+            .maximized(maximized)
             .width_request(360)
             .height_request(320)
             .content(&toasts)
@@ -364,6 +371,15 @@ impl Ui {
         ui.group_buttons();
         ui.rooms();
         ui.save_strength();
+        let me = Rc::downgrade(&ui);
+        ui.window.connect_close_request(move |w| {
+            if let Some(me) = me.upgrade() {
+                let (width, height) = w.default_size();
+                me.settings.borrow_mut().window = Some((width, height, w.is_maximized()));
+                me.settings.borrow().save();
+            }
+            glib::Propagation::Proceed
+        });
 
         let me = ui.clone();
         ruler.connect_resize(move |_, w, _| {

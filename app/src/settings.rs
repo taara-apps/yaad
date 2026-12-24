@@ -32,6 +32,8 @@ pub struct Settings {
     pub recent: Vec<String>,
     pub row: f64,
     pub sidebar: bool,
+    /// The window as it was: width, height, and if it filled the screen.
+    pub window: Option<(i32, i32, bool)>,
     /// Look for a newer Yaad once a day. Off until somebody asks for it.
     pub updates: bool,
     /// When it last looked, in seconds since 1970.
@@ -57,6 +59,7 @@ impl Default for Settings {
             recent: Vec::new(),
             row: 172.0,
             sidebar: true,
+            window: None,
             updates: false,
             checked: 0,
         }
