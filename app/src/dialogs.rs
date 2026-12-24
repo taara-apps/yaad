@@ -287,6 +287,7 @@ pub fn shortcuts(ui: &Rc<Ui>) {
         ("Edit", "E"),
         ("Details", "I"),
         ("Move to Trash", "Delete"),
+        ("Import Photos", "Ctrl I"),
         ("New Album", "Ctrl N"),
         ("Zoom In", "Ctrl +"),
         ("Zoom Out", "Ctrl −"),
@@ -454,7 +455,7 @@ const TABS: [(&str, &str); 5] = [
 const MODELS: usize = 2;
 
 /// What people type for a setting that has another name.
-const ALSO: [(&str, &str); 17] = [
+const ALSO: [(&str, &str); 19] = [
     ("Clean Up", "duplicates copies blurry similar screenshots space"),
     ("Memories", "stories trips birthday slideshow"),
     ("Use the Internet", "online network offline map streets updates"),
@@ -468,6 +469,8 @@ const ALSO: [(&str, &str); 17] = [
     ("Fuzzy Search", "spelling typo mistakes"),
     ("Only When Plugged In", "battery power charger"),
     ("What Yaad Has Learned", "data privacy delete"),
+    ("Remove Location", "gps privacy share place"),
+    ("Blur Faces", "privacy share people hide"),
     ("Things", "tags labels"),
     ("Add a Model", "install"),
     ("Pause When Hot", "temperature heat cool fan warm noise"),
@@ -507,7 +510,7 @@ impl Prefs {
             0 => fill_general(&self.ui, page),
             1 => fill_smart(&self.ui, page, &go),
             MODELS => fill_models(&self.ui, page, job, &go),
-            3 => fill_privacy(&self.ui, page),
+            3 => fill_privacy(&self.ui, page, &go),
             _ => fill_advanced(&self.ui, page),
         }
     }
@@ -868,7 +871,7 @@ fn fill_smart(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
 // ----------------------------------------------------------- privacy
 
 /// One switch for all of it, and what it lets through.
-fn fill_privacy(ui: &Rc<Ui>, page: &gtk::Box) {
+fn fill_privacy(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
     let list = group(page, "Internet");
     let (on, streets, updates) = {
         let s = ui.settings.borrow();
@@ -901,6 +904,9 @@ fn fill_privacy(ui: &Rc<Ui>, page: &gtk::Box) {
     list.append(&row("Use the Internet", "Yaad works without it. This is only for the services below.", Some(&all)));
     list.append(&row("Detailed Street Maps", "Downloads the map of the places you look at. openstreetmap.org sees which part of the map that is, and your IP address, but not your photos.", Some(&map)));
     list.append(&row(crate::updates::AUTO, crate::updates::AUTO_ABOUT, Some(&update)));
+    crate::share::rows(ui, &group(page, "When You Share"));
+    let go = go.clone();
+    ui.fetching.replace(Some(Box::new(move || go(3, None))));
 }
 
 // ---------------------------------------------------------- advanced

@@ -50,6 +50,7 @@ pub struct Viewer {
     /// It shows photos that are in Trash.
     bin: Cell<bool>,
     pencil: gtk::Button,
+    share: gtk::Button,
     editor: Rc<Editor>,
     /// To the shots that look nearly the same.
     takes: gtk::Button,
@@ -89,6 +90,7 @@ impl Viewer {
         names.append(&sub);
         let heart = icon("yaad-heart-symbolic", "Favourite (F)");
         let pencil = icon("yaad-edit-symbolic", "Edit (E)");
+        let share = icon("yaad-share-symbolic", "Share…");
         let delete = icon("yaad-trash-symbolic", "Delete");
         let info = icon("yaad-info-symbolic", "Details (I)");
         info.add_css_class("on");
@@ -96,7 +98,7 @@ impl Viewer {
         bar.append(&close);
         bar.append(&names);
         let restore = gtk::Button::builder().label("Restore").valign(gtk::Align::Center).css_classes(["flat", "restore"]).build();
-        for b in [&restore, &heart, &pencil, &delete, &info] {
+        for b in [&restore, &heart, &pencil, &share, &delete, &info] {
             bar.append(b);
         }
 
@@ -184,6 +186,7 @@ impl Viewer {
             zoom: Cell::new(1.0), kinds, kind: Cell::default(), busy, film, film_scroll, panel, panel_scroll, heart, info, delete, restore,
             bin: Cell::default(),
             pencil,
+            share,
             editor,
             takes,
             like: RefCell::default(),
@@ -213,6 +216,12 @@ impl Viewer {
         on(&me.ways[0], |v| v.step(-1));
         on(&me.ways[1], |v| v.step(1));
         on(&me.pencil, |v| v.edit());
+        on(&me.share, |v| {
+            let one = v.ui().zip(v.now.get());
+            if let Some((ui, id)) = one {
+                crate::share::ask(&ui, &[id]);
+            }
+        });
         on(&me.takes, |v| {
             if let Some(ui) = v.ui() {
                 v.close();
@@ -406,6 +415,7 @@ impl Viewer {
         self.heart.set_visible(!bin);
         self.delete.set_visible(!bin);
         self.pencil.set_visible(!bin);
+        self.share.set_visible(!bin);
         self.root.set_visible(true);
         self.show(id);
         self.root.grab_focus();
@@ -444,7 +454,7 @@ impl Viewer {
             self.takes.set_visible(false);
         }
         self.panel_scroll.set_visible(!on && self.info.has_css_class("on"));
-        for b in [&self.heart, &self.pencil, &self.delete] {
+        for b in [&self.heart, &self.pencil, &self.share, &self.delete] {
             b.set_visible(!on && !self.bin.get());
         }
         self.info.set_visible(!on);

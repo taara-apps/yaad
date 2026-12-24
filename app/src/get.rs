@@ -34,7 +34,7 @@ pub struct Set {
 
 /// Every set for a job, the one for most computers first.
 pub fn sets(job: &str) -> Vec<&'static Set> {
-    let all = crate::eyes::PAIRS.iter().map(|p| &p.set).chain(&crate::sense::SETS).chain([&crate::erase::SET]);
+    let all = crate::eyes::PAIRS.iter().map(|p| &p.set).chain(&crate::sense::SETS).chain([&crate::erase::SET, &crate::eyes::BLUR]);
     all.filter(|s| s.job == job).collect()
 }
 
@@ -52,7 +52,7 @@ impl Set {
 
     fn at(&self, name: &str) -> PathBuf {
         // The first version of Yaad put those for people here.
-        let folder = if self.job == crate::eyes::JOB { "faces" } else { self.job };
+        let folder = if [crate::eyes::JOB, crate::eyes::BLUR.job].contains(&self.job) { "faces" } else { self.job };
         glib::user_data_dir().join("yaad").join(folder).join(name)
     }
 
@@ -98,6 +98,11 @@ impl Fetch {
         self.now.get().is_some_and(|s| s.job == job)
     }
 
+    /// One download at a time.
+    pub fn free(&self) -> bool {
+        self.now.get().is_none()
+    }
+
     fn show(&self) {
         let (done, all) = self.done.get();
         self.bars.borrow_mut().retain(|(bar, text)| {
@@ -133,8 +138,7 @@ pub fn offer(ui: &Rc<Ui>, set: &'static Set) -> [gtk::Widget; 2] {
         .halign(gtk::Align::Start)
         .css_classes(["suggested-action"])
         .build();
-    // One download at a time.
-    get.set_sensitive(ui.fetch.now.get().is_none());
+    get.set_sensitive(ui.fetch.free());
     let me = ui.clone();
     get.connect_clicked(move |_| choose(&me, set.job, Some(set)));
     [get.upcast(), words(&format!("{}. {}", set.name, set.terms), "sub").upcast()]
@@ -150,8 +154,11 @@ pub fn choose(ui: &Rc<Ui>, job: &'static str, set: Option<&'static Set>) {
         };
         s.save();
         drop(s);
-        ui.send_models();
-        ui.reload();
+        // The others work only when somebody asks them to.
+        if job == crate::eyes::JOB || job == crate::sense::JOB {
+            ui.send_models();
+            ui.reload();
+        }
     };
     let Some(set) = set else { return on(None) };
     if set.here() {
@@ -193,6 +200,7 @@ pub fn choose(ui: &Rc<Ui>, job: &'static str, set: Option<&'static Set>) {
                 let news = match job {
                     crate::eyes::JOB => "Yaad is looking for people now",
                     crate::erase::JOB => "Yaad can remove objects now",
+                    "blur" => "Yaad can hide faces now",
                     _ => "Yaad is looking at your photos now",
                 };
                 me.say(news, nothing);

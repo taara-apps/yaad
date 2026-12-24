@@ -246,6 +246,7 @@ entry.find:focus-within { box-shadow: inset 0 0 0 2px @accent_color; }
 .plate { min-width: 56px; min-height: 56px; border-radius: 16px; background-color: @t_fill; }
 .dot { min-width: 32px; min-height: 32px; border-radius: 9999px; background-color: @t_fill; }
 .foot { border-top: 1px solid @t_separator; }
+box.foot.pair { padding: 16px 24px; }
 .player { min-height: 44px; padding: 0 5px; border-radius: 999px; background-color: rgba(0, 0, 0, .65); color: white; }
 .player button { min-width: 34px; min-height: 34px; padding: 0; background: none; color: white; box-shadow: none; }
 .player button:hover { background-color: rgba(255, 255, 255, .15); }

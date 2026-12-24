@@ -108,6 +108,8 @@ pub enum Did {
     /// This photo goes, or stays.
     Mark(i64, bool),
     EditGroup(String),
+    /// All photos of this page.
+    Share,
     /// Tab was pressed: on to what comes after the photos, or back.
     Leave(gtk::DirectionType),
 }
@@ -667,7 +669,7 @@ impl Grid {
                 text.append(&words(kind, "kind"));
                 text.append(&words(title, "big"));
                 text.append(&words(sub, "sub"));
-                let acts = gtk::Box::builder().spacing(8).margin_top(16).visible(edit.is_some() || more.is_some()).build();
+                let acts = gtk::Box::builder().spacing(8).margin_top(16).build();
                 text.append(&acts);
                 if let Some(goal) = edit.clone() {
                     let name = match goal {
@@ -693,6 +695,10 @@ impl Grid {
                     b.connect_clicked(move |_| (me.did)(Did::Edit(goal.clone())));
                     acts.append(&b);
                 }
+                let share = gtk::Button::builder().icon_name("yaad-share-symbolic").tooltip_text("Share…").css_classes(["image-button"]).build();
+                let me = self.clone();
+                share.connect_clicked(move |_| (me.did)(Did::Share));
+                acts.append(&share);
                 b.append(&text);
                 b.upcast()
             }

@@ -37,7 +37,7 @@ macro_rules! icons {
         [$((concat!($name, "-symbolic.svg"), include_str!(concat!("../data/icons/", $name, "-symbolic.svg")))),*]
     };
 }
-const ICONS: [(&str, &str); 62] = icons![
+const ICONS: [(&str, &str); 63] = icons![
     "yaad-video" "yaad-play" "yaad-pause" "yaad-sound" "yaad-mute" "yaad-live"
     "edit-clear" "edit-find" "go-next" "go-previous" "object-select" "open-menu" "system-search"
     "window-close" "yaad-add" "yaad-album" "yaad-back" "yaad-camera" "yaad-check" "yaad-close"
@@ -46,7 +46,7 @@ const ICONS: [(&str, &str); 62] = icons![
     "yaad-size" "yaad-smart" "yaad-stack" "yaad-text" "yaad-thing" "yaad-time" "yaad-trash"
     "yaad-done" "yaad-general" "yaad-lock" "yaad-models" "yaad-online" "yaad-update" "yaad-web"
     "yaad-memories" "yaad-cake" "yaad-eraser" "yaad-crop" "yaad-left-turn" "yaad-right-turn" "yaad-flip" "yaad-arrow"
-    "yaad-box" "yaad-cover" "yaad-share"
+    "yaad-box" "yaad-cover" "yaad-share" "yaad-phone"
 ];
 const APP_ICON: &str = include_str!("../../data/icons/hicolor/scalable/apps/io.github.taara_apps.Yaad.svg");
 const THEME: &str = "[Icon Theme]\nName=YaadTaara\nInherits=Adwaita,hicolor\n\

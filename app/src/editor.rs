@@ -1218,7 +1218,7 @@ impl Editor {
             if stop.load(Ordering::Relaxed) {
                 return Err("it was stopped".into());
             }
-            put(&free(&path, &["jpg"]).with_added_extension("jpg"), &jpeg)
+            crate::share::put(&free(&path, &["jpg"]).with_added_extension("jpg"), &jpeg)
         };
         let me = self.clone();
         glib::spawn_future_local(async move {
@@ -1312,16 +1312,6 @@ fn free(path: &Path, endings: &[&str]) -> PathBuf {
     (1..).map(name).find(|to| endings.iter().all(|e| !to.with_added_extension(e).exists())).unwrap_or_else(|| name(1))
 }
 
-/// Write a file that isn't there yet, whole or not at all.
-fn put(to: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    let mut f = std::fs::File::create_new(to).map_err(|e| e.to_string())?;
-    f.write_all(bytes).and_then(|()| f.sync_all()).map_err(|e| {
-        let _ = std::fs::remove_file(to);
-        e.to_string()
-    })
-}
-
 /// `2026-07-18 09:30:00`, by the clock of this place.
 fn unix(taken: &str) -> Option<i64> {
     let zone = glib::TimeZone::local();
@@ -1341,7 +1331,7 @@ mod tests {
         std::fs::write(dir.path().join("a.b (edited).jpg"), b"x").unwrap();
         assert_eq!(to(&photo), "a.b (edited 2)");
         assert_eq!(to(&dir.path().join("a.b (edited).jpg")), "a.b (edited 2)");
-        assert!(put(&dir.path().join("a.b (edited).jpg"), b"y").is_err());
+        assert!(crate::share::put(&dir.path().join("a.b (edited).jpg"), b"y").is_err());
     }
 
     #[test]

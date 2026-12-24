@@ -30,7 +30,7 @@ NAMES = {
     "yaad-video": "video", "yaad-play": "play", "yaad-pause": "pause",
     "yaad-sound": "sound", "yaad-mute": "mute", "yaad-live": "live",
     "yaad-eraser": "eraser", "yaad-crop": "crop", "yaad-left-turn": "ccw", "yaad-right-turn": "cw",
-    "yaad-flip": "flip", "yaad-arrow": "arrow", "yaad-box": "box", "yaad-cover": "cover", "yaad-share": "share",
+    "yaad-flip": "flip", "yaad-arrow": "arrow", "yaad-box": "box", "yaad-cover": "cover", "yaad-share": "share", "yaad-phone": "phone",
     # Names GTK and libadwaita ask for themselves.
     "system-search": "search", "edit-find": "search", "window-close": "x",
     "edit-clear": "x", "object-select": "check", "go-previous": "left",

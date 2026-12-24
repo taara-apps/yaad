@@ -128,6 +128,41 @@ const SIDES: [u32; 2] = [1280, 640];
 /// A face of fewer pixels says nothing about who it is.
 const PIXELS: f32 = 20.0;
 
+/// Finds faces, to hide them in a copy. It needs only the smaller network.
+pub static BLUR: Set = Set {
+    job: "blur",
+    id: "@yunet",
+    name: "YuNet",
+    about: "Finds faces",
+    terms: "From OpenCV on Hugging Face. MIT licence.",
+    files: &[FINDER],
+};
+
+/// It looks closer than the one for People: a face it misses would be shown.
+pub struct Spotter([Net; 3]);
+
+impl Spotter {
+    pub fn new(threads: usize) -> Result<Spotter, String> {
+        let [finder] = BLUR.paths();
+        let net = || Net::any_size(&finder, threads);
+        Ok(Spotter([net()?, net()?, net()?]))
+    }
+
+    /// Where they are, as parts of the photo's sides.
+    pub fn find(&mut self, photo: &Pixels) -> Result<Vec<[f64; 4]>, String> {
+        let sizes = [2560, 1280, 640].map(|s| yaad_thumb::fit(photo.clone(), s));
+        let mut nets = self.0.iter_mut();
+        let faces = yaad_faces::find(&sizes.each_ref().map(picture), |shape, numbers| nets.next().ok_or("too many sizes")?.run(shape, numbers))?;
+        let (w, h) = (f64::from(sizes[0].width()), f64::from(sizes[0].height()));
+        let part = |v: f32, of: f64| f64::from(v) / of;
+        Ok(faces.iter().map(|f| [part(f.x, w), part(f.y, h), part(f.width, w), part(f.height, h)]).collect())
+    }
+}
+
+fn picture(i: &Pixels) -> Picture<'_> {
+    Picture { rgb: i.as_raw(), width: i.width() as usize, height: i.height() as usize }
+}
+
 impl Open {
     pub fn new(pair: &Pair, threads: usize) -> Result<Open, String> {
         let [finder, knower] = pair.set.paths();
@@ -138,9 +173,6 @@ impl Open {
     pub fn look(&mut self, photo: &Path) -> Result<Vec<Found>, String> {
         let img = crate::photo::make(photo, SIDES[0])?;
         let small = yaad_thumb::fit(img.clone(), SIDES[1]);
-        fn picture(i: &Pixels) -> Picture<'_> {
-            Picture { rgb: i.as_raw(), width: i.width() as usize, height: i.height() as usize }
-        }
         let whole = picture(&img);
         let mut nets = self.find.iter_mut();
         let faces = yaad_faces::find(&[whole, picture(&small)], |shape, numbers| {

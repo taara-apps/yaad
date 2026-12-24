@@ -52,6 +52,10 @@ pub struct Settings {
     pub internet: bool,
     /// Get the map with streets from OpenStreetMap.
     pub streets: bool,
+    /// Copies for others don't say where a photo was taken.
+    pub share_no_place: bool,
+    /// And they are smaller.
+    pub share_small: bool,
     /// Look for a newer Yaad once a day. Off until somebody asks for it.
     pub updates: bool,
     /// When it last looked, in seconds since 1970.
@@ -87,6 +91,8 @@ impl Default for Settings {
             highlights: true,
             internet: false,
             streets: false,
+            share_no_place: true,
+            share_small: false,
             updates: false,
             checked: 0,
         }
