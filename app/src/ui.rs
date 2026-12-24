@@ -701,6 +701,11 @@ impl Ui {
                 glib::idle_add_local_once(move || me.grid.jump(y, None));
             }
             Did::Cover(Goal::Month(y, m)) => {
+                // Months have headings only in the order of the days they were taken.
+                let taken = self.order.last_child().and_then(|b| b.first_child()).and_downcast::<gtk::ToggleButton>();
+                if let Some(b) = taken {
+                    b.set_active(true);
+                }
                 self.set_group(Group::All);
                 let me = self.clone();
                 // After the photos are back in the list.
@@ -906,8 +911,14 @@ impl Ui {
             }
         };
         act("search", &["<Ctrl>f"], |ui| {
-            let to = if *ui.page.borrow() == Page::Search { Page::Photos } else { Page::Search };
-            ui.go(to);
+            let on = *ui.page.borrow() == Page::Search;
+            let typing = GtkWindowExt::focus(&ui.window).is_some_and(|f| f.is_ancestor(&ui.entry));
+            // Back to the field first, if the keyboard is somewhere else.
+            if on && !typing && !ui.viewer.root.is_visible() && ui.picked.borrow().is_none() {
+                ui.entry.grab_focus();
+            } else {
+                ui.go(if on { Page::Photos } else { Page::Search });
+            }
         });
         act("back", &["<Alt>Left"], |ui| {
             if !ui.trail.borrow().is_empty() {
@@ -1112,7 +1123,8 @@ impl Ui {
         let page = self.page.borrow();
         let search = if *page == Page::Search { self.asked() } else { String::new() };
         let mut all = self.state.borrow().on(&page, &search);
-        if *page == Page::Photos && self.settings.borrow().by_added {
+        // Years and months are of the day a photo was taken.
+        if *page == Page::Photos && self.group.get() == Group::All && self.settings.borrow().by_added {
             all.sort_by_key(|i| std::cmp::Reverse(i.photo.added));
         }
         Rc::new(all)
