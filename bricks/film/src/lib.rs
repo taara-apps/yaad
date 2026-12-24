@@ -18,9 +18,22 @@ pub struct Look {
     pub picture: (u32, u32, Vec<u8>),
 }
 
+mod cut;
+
+pub use cut::{Paint, Plan, cut};
+
 /// The first picture, or a later one if that is only dark, with at most `size`
 /// pixels on its long side.
 pub fn look(path: &Path, size: u32, patience: Duration) -> Result<Look, String> {
+    see(path, size, None, patience)
+}
+
+/// The picture at this second.
+pub fn still(path: &Path, size: u32, at: f64, patience: Duration) -> Result<Look, String> {
+    see(path, size, Some(at), patience)
+}
+
+fn see(path: &Path, size: u32, at: Option<f64>, patience: Duration) -> Result<Look, String> {
     let bad = |e: &dyn std::fmt::Display| e.to_string();
     gst::init().map_err(|e| bad(&e))?;
     let until = Instant::now() + patience;
@@ -38,7 +51,7 @@ pub fn look(path: &Path, size: u32, patience: Duration) -> Result<Look, String> 
     let _end = End(line.clone());
     let part = |name| line.by_name(name).ok_or("a part of GStreamer is missing");
     let (from, into) = (part("from")?, part("into")?);
-    let to = part("to")?.downcast::<gst_app::AppSink>().map_err(|_| "no way out")?;
+    let sink = part("to")?.downcast::<gst_app::AppSink>().map_err(|_| "no way out")?;
     let path = path.canonicalize().map_err(|e| bad(&e))?;
     from.set_property("uri", gst::glib::filename_to_uri(path, None).map_err(|e| bad(&e))?.as_str());
     // A video with nothing to see would keep it waiting.
@@ -66,14 +79,21 @@ pub fn look(path: &Path, size: u32, patience: Duration) -> Result<Look, String> 
     line.set_state(gst::State::Paused).map_err(|e| bad(&e)).or_else(|e| wait().and(Err(e)))?;
     wait()?;
     let long = line.query_duration::<gst::ClockTime>();
-    let mut picture = shot(&to)?;
-    if dark(&picture.2)
+    let mut picture = shot(&sink)?;
+    if let Some(at) = at {
+        // The very end has no picture.
+        let last = long.map_or(at, |l| l.mseconds() as f64 / 1000.0 - 0.1);
+        let to = gst::ClockTime::from_mseconds((at.clamp(0.0, last.max(0.0)) * 1000.0) as u64);
+        if line.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, to).is_ok() && wait().is_ok() {
+            picture = shot(&sink)?;
+        }
+    } else if dark(&picture.2)
         && let Some(long) = long
     {
         let flags = gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT | gst::SeekFlags::SNAP_AFTER;
         if line.seek_simple(flags, long / 3).is_ok()
             && wait().is_ok()
-            && let Ok(later) = shot(&to)
+            && let Ok(later) = shot(&sink)
             && !dark(&later.2)
         {
             picture = later;
@@ -157,6 +177,24 @@ mod tests {
             let (w, h, rgb) = l.picture;
             assert_eq!((w, h, rgb.len()), (90, 60, 90 * 60 * 3));
             assert!(rgb[1] > 200 && rgb[0] < 60, "green, not black: {:?}", &rgb[..3]);
+            let at = |s| still(&good, 90, s, Duration::from_secs(10)).unwrap().picture.2[1];
+            assert!(at(0.5) < 30 && at(3.0) > 200 && at(99.0) > 200);
+
+            // Half a second of black, half of green, with the pictures changed.
+            let new = dir.join("new");
+            let (steps, stop) = (std::cell::Cell::new(0), AtomicBool::new(false));
+            let turn = |w: u32, h: u32, _: &[u8]| (h, w, vec![255; (w * h * 3) as usize]);
+            let plan = Plan { from: 1.5, to: 2.5, paint: Some(&turn), taken: Some(1_700_000_000) };
+            let made = cut(&good, &new, &plan, &stop, |_| steps.set(steps.get() + 1)).unwrap();
+            let l = look(&made, 90, Duration::from_secs(10)).unwrap();
+            assert_eq!((l.width, l.height), (200, 300));
+            assert!((l.seconds - 1.0).abs() < 0.2 && steps.get() > 0 && l.picture.2[0] > 240, "{}", l.seconds);
+            let plan = Plan { from: 1.0, to: 1.5, paint: None, taken: None };
+            let made = cut(&good, &new, &plan, &stop, |_| ()).unwrap();
+            assert!(dark(&look(&made, 90, Duration::from_secs(10)).unwrap().picture.2));
+            stop.store(true, Ordering::Relaxed);
+            assert!(cut(&good, &dir.join("stopped"), &plan, &stop, |_| ()).is_err());
+            assert_eq!(std::fs::read_dir(&dir).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().starts_with("stopped")).count(), 0);
         }
         assert!(look(&junk, 90, Duration::from_secs(10)).is_err());
         assert!(look(&dir.join("none.mp4"), 90, Duration::from_secs(10)).is_err());
