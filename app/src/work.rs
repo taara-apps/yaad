@@ -15,6 +15,7 @@ use yaad_library::{Library, New};
 use yaad_models::{Pack, Session};
 
 use crate::gentle;
+use crate::thumbs::SIZE;
 
 pub enum Event {
     /// The library is different now.
@@ -76,7 +77,7 @@ impl Work {
         let learner = std::thread::spawn(move || {
             gentle::background();
             if let Ok(lib) = Library::open(&db).and_then(|l| l.in_a_hurry().map(|()| l)) {
-                Learner { lib, tell, stop: stopped, photo: cache.join("for-models.jpg") }.run(&lessons);
+                Learner { lib, tell, stop: stopped, photo: cache.join("for-models.jpg"), thumbs: cache.join("thumbs") }.run(&lessons);
             }
         });
         Work { files, learn, stop, learner: Some(learner).into() }
@@ -369,9 +370,21 @@ struct Learner {
     stop: Arc<AtomicBool>,
     /// The copy the model gets to see.
     photo: PathBuf,
+    thumbs: PathBuf,
 }
 
 impl Learner {
+    /// A copy with as many pixels as the model reads, and no more.
+    fn copy(&self, m: &Pack, path: &Path, modified: i64, shape: f64) -> Result<PathBuf, String> {
+        let side = m.side(shape).unwrap_or(1600);
+        if side <= SIZE {
+            // The window needs that one, too.
+            return yaad_thumb::cached(&self.thumbs, path, modified, SIZE, crate::photo::make);
+        }
+        yaad_thumb::save(&crate::photo::make(path, side)?, &self.photo)?;
+        Ok(self.photo.clone())
+    }
+
     fn run(&mut self, orders: &Receiver<Learn>) {
         let (mut models, mut limits) = (Vec::new(), Limits { plugged: true, cool: true, threads: 1 });
         let mut waiting = false;
@@ -426,7 +439,7 @@ impl Learner {
         let mut failed = 0;
         let mut told = Instant::now();
         let mut cooled = false;
-        for (n, (id, path, _)) in new.iter().enumerate() {
+        for (n, (id, path, modified, shape)) in new.iter().enumerate() {
             if limits.cool && hot(false) {
                 say(&self.tell, Event::TooHot);
                 while hot(true) && !self.stop.load(Ordering::Relaxed) {
@@ -444,16 +457,12 @@ impl Learner {
                 }
                 told = Instant::now();
             }
-            let copy = crate::photo::make(Path::new(path), 1600)
-                .and_then(|img| yaad_thumb::save(&img, &self.photo));
-            if copy.is_err() {
-                continue;
-            }
+            let Ok(copy) = self.copy(m, Path::new(path), *modified, *shape) else { continue };
             let s = match &mut session {
                 Some(s) => s,
                 None => session.insert(Session::open(m, limits.threads)?),
             };
-            match s.look(&self.photo, Duration::from_secs(300), &self.stop) {
+            match s.look(&copy, Duration::from_secs(300), &self.stop) {
                 Ok(a) => {
                     failed = 0;
                     let mut said: Vec<(&str, &str)> = a.tags.iter().map(|t| ("thing", &**t)).collect();

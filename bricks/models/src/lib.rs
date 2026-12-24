@@ -199,6 +199,15 @@ impl Pack {
         })
     }
 
+    /// How long the long side of a photo of this shape (width / height) has to
+    /// be for the model. None if only the model knows.
+    pub fn side(&self, shape: f64) -> Option<u32> {
+        let Runs::Onnx(how) = &self.runs else { return None };
+        // It looks at a square from the middle.
+        let long = shape.max(1.0 / shape).clamp(1.0, 20.0);
+        Some((how.size as f64 * long).ceil() as u32 + 1)
+    }
+
     pub fn is_program(&self) -> bool {
         matches!(self.runs, Runs::Program(_))
     }

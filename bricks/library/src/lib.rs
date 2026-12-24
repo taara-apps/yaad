@@ -360,14 +360,15 @@ impl Library {
         tx.commit()
     }
 
-    /// Photos a model has not looked at yet, newest first.
-    pub fn unseen(&self, source: &str) -> Result<Vec<(i64, String, i64)>> {
+    /// Photos a model has not looked at yet, newest first: the number, the
+    /// file, when it changed, and the shape (width / height).
+    pub fn unseen(&self, source: &str) -> Result<Vec<(i64, String, i64, f64)>> {
         self.db
             .prepare(
-                "SELECT id, path, modified FROM photos WHERE NOT missing AND trashed IS NULL
+                "SELECT id, path, modified, max(width, 1) * 1.0 / max(height, 1) FROM photos WHERE NOT missing AND trashed IS NULL
                  AND id NOT IN (SELECT photo FROM seen WHERE source = ?) ORDER BY taken DESC",
             )?
-            .query_map([source], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map([source], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect()
     }
 
