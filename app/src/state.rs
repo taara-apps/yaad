@@ -28,6 +28,9 @@ pub struct Item {
     /// Taken south of the equator.
     south: bool,
     pub people: Vec<String>,
+    /// Where it was taken, if that has a name.
+    pub spot: Option<yaad_place::Spot>,
+    /// Its name, and what it is in: "Agra", "Uttar Pradesh", "India".
     pub places: Vec<String>,
     pub things: Vec<String>,
     pub colours: Vec<String>,
@@ -43,7 +46,7 @@ pub type Jobs = std::collections::BTreeMap<String, String>;
 
 impl Item {
     /// `folder` is where all the photos are.
-    pub fn new(photo: Photo, jobs: &Jobs, folder: &std::path::Path) -> Item {
+    pub fn new(photo: Photo, jobs: &Jobs, folder: &std::path::Path, places: bool) -> Item {
         let part = |r: std::ops::Range<usize>| photo.file.taken.get(r).and_then(|s| s.parse().ok());
         let year = part(0..4).unwrap_or(1970) as i32;
         let (month, day) = (part(5..7).unwrap_or(1u32).clamp(1, 12), part(8..10).unwrap_or(1));
@@ -71,6 +74,14 @@ impl Item {
         // The folders it's in are names that somebody gave it, too.
         let path = std::path::Path::new(&photo.file.path);
         let name = path.strip_prefix(folder).unwrap_or(path).to_string_lossy();
+        let spot = places.then(|| crate::places::read(&photo.spot)).flatten();
+        let within = spot.iter().flat_map(|s| [&s.name, &s.region, &s.country]).filter(|n| !n.is_empty()).cloned();
+        let mut places: Vec<String> = Vec::new();
+        for n in within {
+            if !places.contains(&n) {
+                places.push(n);
+            }
+        }
         Item {
             key: (photo.file.path.clone(), photo.file.modified),
             shape: f64::from(photo.file.width.max(1)) / f64::from(photo.file.height.max(1)),
@@ -79,7 +90,8 @@ impl Item {
             day,
             south: photo.file.place.is_some_and(|p| p.0 < 0.0),
             people: all("person"),
-            places: all("place"),
+            spot,
+            places,
             things: all("thing"),
             colours: all("colour"),
             words: format!("{caption}\n{text}\n{name}"),
@@ -196,6 +208,9 @@ pub enum Page {
     Thing(String),
     People,
     Person(Who),
+    Places,
+    /// One place, or some that are next to each other.
+    Place(Vec<yaad_place::Spot>),
     /// Folders in the photo folder, from the top.
     Folder(Vec<String>),
     Albums,
@@ -311,7 +326,7 @@ impl State {
         let south = count(true) > count(false);
         let item = |p: Photo| {
             let lost = p.file.place.is_none();
-            let mut i = Item::new(p, &s.jobs, &s.folder);
+            let mut i = Item::new(p, &s.jobs, &s.folder, s.places);
             i.south |= lost && south;
             std::rc::Rc::new(i)
         };
@@ -502,7 +517,8 @@ impl State {
             Page::Trash => self.items.iter().filter(|i| i.photo.trashed.is_some()).cloned().collect(),
             Page::Search => self.find(search).into_iter().map(|f| f.1).collect(),
             Page::Folder(at) => pick(&|i| self.folders(i) == *at),
-            Page::Things | Page::People | Page::Library | Page::Albums => Vec::new(),
+            Page::Place(at) => pick(&|i| i.spot.as_ref().is_some_and(|s| at.contains(s))),
+            Page::Things | Page::People | Page::Places | Page::Library | Page::Albums => Vec::new(),
         }
     }
 }
@@ -607,7 +623,7 @@ mod tests {
     #[test]
     fn a_folder_has_a_name_to_search_for() {
         let p = photo(1, "/home/kabir/Pictures/Trips/Goa 2019/1.jpg", "", "2026-01-01 10:00:00");
-        let item = Item::new(p, &Default::default(), "/home/kabir/Pictures".as_ref());
+        let item = Item::new(p, &Default::default(), "/home/kabir/Pictures".as_ref(), true);
         let finds = |q: &str| item.has(&yaad_query::read(q, &Names::default()));
         assert!(finds("goa") && finds("trips goa"));
         assert!(!finds("kabir") && !finds("pictures"), "that is where all of them are");
@@ -625,7 +641,7 @@ mod tests {
         let day = gtk::glib::DateTime::from_local(2026, 1, 1, 10, 0, 0.0).unwrap();
         photos[0].file.modified = day.to_unix();
         let make = |photos: &[Photo]| {
-            one_each(photos.iter().map(|p| std::rc::Rc::new(Item::new(p.clone(), &Default::default(), "/p".as_ref()))).collect())
+            one_each(photos.iter().map(|p| std::rc::Rc::new(Item::new(p.clone(), &Default::default(), "/p".as_ref(), true))).collect())
         };
         let items = make(&photos);
         assert_eq!(items.iter().map(|i| i.id()).collect::<Vec<_>>(), [2, 1], "by the date in the RAW");
@@ -648,7 +664,7 @@ mod tests {
         let paths = ["/p/card.jpg", "/p/1.jpg", "/p/car.jpg", "/p/2.jpg", "/p/3.jpg"];
         for (id, path) in (1..).zip(paths) {
             let p = photo(id, path, "", if id == 4 { "2025-05-01 10:00:00" } else { "2026-01-01 10:00:00" });
-            s.items.push(std::rc::Rc::new(Item::new(p, &Default::default(), "/p".as_ref())));
+            s.items.push(std::rc::Rc::new(Item::new(p, &Default::default(), "/p".as_ref(), true)));
         }
         let ids = |s: &State, q: &str| s.find(q).iter().map(|f| f.1.id()).collect::<Vec<_>>();
         assert_eq!(ids(&s, "car"), [1, 3]);
@@ -669,7 +685,7 @@ mod tests {
             p
         };
         let all = [photo(1, "/p/a.heic", "", "2026-01-01 10:00:00"), film(2, "/p/a.mov", 2.5), film(3, "/p/b.mp4", 90.0)];
-        let items = one_each(all.map(|p| std::rc::Rc::new(Item::new(p, &Default::default(), "/p".as_ref()))).to_vec());
+        let items = one_each(all.map(|p| std::rc::Rc::new(Item::new(p, &Default::default(), "/p".as_ref(), true))).to_vec());
         assert_eq!(counted(items.iter()), "1 photo, 1 video");
         let ids = |q: &str| items.iter().filter(|i| i.has(&yaad_query::read(q, &Names::default()))).map(|i| i.id()).collect::<Vec<_>>();
         assert_eq!((ids("videos"), ids("live photos")), (vec![3], vec![1]));

@@ -324,6 +324,14 @@ pub fn about(ui: &Rc<Ui>) {
         .issue_url("https://github.com/taara-apps/yaad/issues")
         .build();
     d.add_acknowledgement_section(Some("Typeface"), &["Lexend https://www.lexend.com"]);
+    d.add_acknowledgement_section(
+        Some("Maps and Places"),
+        &[
+            "GeoNames, names of places, CC BY 4.0 https://www.geonames.org",
+            "Natural Earth, outlines of the world https://www.naturalearthdata.com",
+            "OpenStreetMap contributors, street maps https://www.openstreetmap.org/copyright",
+        ],
+    );
     d.present(Some(&ui.window));
     support(&d);
 }
@@ -360,6 +368,7 @@ const NEWS: &str = "<p>The first version. It has:</p>\
     <li>Search by date, season, colour, folder or name</li>\
     <li>JPEG, HEIC, AVIF and camera RAW, with a RAW and its JPEG as one photo</li>\
     <li>Videos and Live Photos</li>\
+    <li>Places on a map that works offline, and a way to correct the date and the place</li>\
     <li>People: the faces in your photos in groups, once you download what finds them</li>\
     <li>Search in your own words, such as “dog in the snow”, with a download too</li>\
     <li>Models that you add yourself, for tags, captions and text</li>\
@@ -441,7 +450,10 @@ const TABS: [(&str, &str); 5] = [
 const MODELS: usize = 2;
 
 /// What people type for a setting that has another name.
-const ALSO: [(&str, &str); 12] = [
+const ALSO: [(&str, &str); 15] = [
+    ("Use the Internet", "online network offline map streets updates"),
+    ("Detailed Street Maps", "internet osm openstreetmap streets"),
+    ("Places", "map location gps geo where"),
     ("Search in Your Own Words", "smart semantic meaning sentence siglip words"),
     ("People", "faces names persons family group recognition"),
     ("Check for Updates Automatically", "internet online network version"),
@@ -489,7 +501,7 @@ impl Prefs {
             0 => fill_general(&self.ui, page),
             1 => fill_smart(&self.ui, page, &go),
             MODELS => fill_models(&self.ui, page, job, &go),
-            3 => group(page, "Internet").append(&crate::updates::auto_row(&self.ui)),
+            3 => fill_privacy(&self.ui, page),
             _ => fill_advanced(&self.ui, page),
         }
     }
@@ -777,6 +789,14 @@ fn fill_smart(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
     let to = go.clone();
     let people = crate::get::switch(ui, "People", crate::eyes::JOB, move || to(MODELS, Some(PEOPLE)));
     learning.append(&row("People", "Groups faces so that you can name them. It happens on this computer.", Some(&people)));
+    let places = ui.settings.borrow().places;
+    let me = ui.clone();
+    let s = switch("Places", places, move |on| {
+        me.settings.borrow_mut().places = on;
+        me.settings.borrow().save();
+        me.reload();
+    });
+    learning.append(&row("Places", "Shows photos on a map, and says what each place is called. It happens on this computer.", Some(&s)));
     let change = gtk::Button::builder().label("Change…").build();
     let go = go.clone();
     change.connect_clicked(move |_| go(MODELS, None));
@@ -818,6 +838,44 @@ fn fill_smart(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
         "Deletes tags, captions, text, faces, names and what search knows, and turns the models off. Your photos stay.",
         Some(forget.upcast_ref()),
     ));
+}
+
+// ----------------------------------------------------------- privacy
+
+/// One switch for all of it, and what it lets through.
+fn fill_privacy(ui: &Rc<Ui>, page: &gtk::Box) {
+    let list = group(page, "Internet");
+    let (on, streets, updates) = {
+        let s = ui.settings.borrow();
+        (s.internet, s.streets, s.updates)
+    };
+    let me = ui.clone();
+    let map = switch("Detailed Street Maps", streets, move |on| {
+        me.settings.borrow_mut().streets = on;
+        me.settings.borrow().save();
+        if !on {
+            // What was downloaded says where somebody has looked.
+            crate::map::trim(0);
+        }
+        me.later();
+    });
+    let me = ui.clone();
+    let update = switch(crate::updates::AUTO, updates, move |on| {
+        me.settings.borrow_mut().updates = on;
+        me.settings.borrow().save();
+    });
+    let below = [map.clone(), update.clone()];
+    below.iter().for_each(|w| w.set_sensitive(on));
+    let me = ui.clone();
+    let all = switch("Use the Internet", on, move |on| {
+        me.settings.borrow_mut().internet = on;
+        me.settings.borrow().save();
+        below.iter().for_each(|w| w.set_sensitive(on));
+        me.later();
+    });
+    list.append(&row("Use the Internet", "Yaad works without it. This is only for the services below.", Some(&all)));
+    list.append(&row("Detailed Street Maps", "Downloads the map of the places you look at. openstreetmap.org sees which part of the map that is, and your IP address, but not your photos.", Some(&map)));
+    list.append(&row(crate::updates::AUTO, crate::updates::AUTO_ABOUT, Some(&update)));
 }
 
 // ---------------------------------------------------------- advanced

@@ -11,6 +11,8 @@ use crate::ui::{Room, Ui, card, clear};
 use yaad_update::Release;
 
 const NOW: &str = env!("CARGO_PKG_VERSION");
+pub const AUTO: &str = "Check for Updates Automatically";
+pub const AUTO_ABOUT: &str = "Once a day. Asks github.com for the newest version, and sends nothing about you or your photos.";
 const DAY: i64 = 24 * 60 * 60;
 
 /// Where the releases are. While Yaad is being made, somewhere else will do.
@@ -29,7 +31,7 @@ async fn look(ui: &Rc<Ui>) -> Result<Option<Release>, String> {
 pub fn watch(ui: &Rc<Ui>) {
     let due = |ui: &Rc<Ui>| {
         let s = ui.settings.borrow();
-        s.updates && (glib::real_time() / 1_000_000 - s.checked).abs() > DAY
+        s.internet && s.updates && (glib::real_time() / 1_000_000 - s.checked).abs() > DAY
     };
     let ask = move |ui: Rc<Ui>| {
         if due(&ui) {
@@ -60,7 +62,7 @@ pub fn watch(ui: &Rc<Ui>) {
 /// The dialog: a person asked.
 pub fn check(ui: &Rc<Ui>) {
     let d = Updates::open(ui);
-    if ui.settings.borrow().updates {
+    if ui.settings.borrow().internet && ui.settings.borrow().updates {
         d.look();
     } else {
         d.ask();
@@ -153,6 +155,7 @@ impl Updates {
         self.act("Check Now", true, move |d| {
             if auto.is_active() {
                 d.ui.settings.borrow_mut().updates = true;
+                d.ui.settings.borrow_mut().internet = true;
             }
             d.look();
         });
@@ -216,14 +219,16 @@ impl Updates {
     }
 }
 
-/// The setting: look once a day.
-pub fn auto_row(ui: &Rc<Ui>) -> gtk::ListBoxRow {
+/// The same switch as in Preferences. Here it's the only one, so it says yes
+/// to the internet, too.
+fn auto_row(ui: &Rc<Ui>) -> gtk::ListBoxRow {
+    let on = ui.settings.borrow().internet && ui.settings.borrow().updates;
     let me = ui.clone();
-    let on = ui.settings.borrow().updates;
-    let s = crate::dialogs::switch("Check for Updates Automatically", on, move |on| {
-        me.settings.borrow_mut().updates = on;
-        me.settings.borrow().save();
+    let s = crate::dialogs::switch(AUTO, on, move |on| {
+        let mut s = me.settings.borrow_mut();
+        s.updates = on;
+        s.internet |= on;
+        s.save();
     });
-    let about = "Once a day. Asks github.com for the newest version, and sends nothing about you or your photos.";
-    crate::dialogs::row("Check for Updates Automatically", about, Some(&s))
+    crate::dialogs::row(AUTO, AUTO_ABOUT, Some(&s))
 }

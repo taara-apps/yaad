@@ -16,6 +16,12 @@ use crate::wrap::Wrap;
 /// Enough to read small print, and not more than graphics cards can take.
 const FINEST: u32 = 8192;
 
+/// "27.1751° N, 78.0421° E"
+pub fn degrees((lat, lon): (f64, f64)) -> String {
+    let (ns, ew) = (if lat < 0.0 { "S" } else { "N" }, if lon < 0.0 { "W" } else { "E" });
+    format!("{:.4}° {ns}, {:.4}° {ew}", lat.abs(), lon.abs())
+}
+
 pub struct Viewer {
     pub root: gtk::Box,
     side: gtk::Box,
@@ -755,14 +761,28 @@ impl Viewer {
             to.append(&b);
         };
         let when = section("Date and Place");
+        if !self.bin.get()
+            && let Some(title) = when.first_child()
+        {
+            // The name and the way to change it are one line.
+            when.remove(&title);
+            title.set_hexpand(true);
+            title.set_valign(gtk::Align::Center);
+            let edit = gtk::Button::builder().label("Edit").tooltip_text("Edit Date and Place").css_classes(["flat"]).build();
+            let (to, id) = (ui.clone(), item.id());
+            edit.connect_clicked(move |_| crate::places::edit(&to, id));
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            line.append(&title);
+            line.append(&edit);
+            // Or the panel would take half of the window.
+            line.set_hexpand(false);
+            when.append(&line);
+        }
         fact(&when, "yaad-time-symbolic", &format!("{} at {}", item.date(), crate::look::clock(item.time())), "");
-        if let Some((lat, lon)) = item.photo.file.place {
-            let spot = format!(
-                "{:.4}° {}, {:.4}° {}",
-                lat.abs(), if lat < 0.0 { "S" } else { "N" }, lon.abs(), if lon < 0.0 { "W" } else { "E" }
-            );
+        if let Some(at) = item.photo.file.place {
+            let spot = degrees(at);
             match &place {
-                Some(p) => fact(&when, "yaad-place-symbolic", p, &spot),
+                Some(_) => fact(&when, "yaad-place-symbolic", &item.places.join(", "), &spot),
                 None => fact(&when, "yaad-place-symbolic", &spot, ""),
             }
         }

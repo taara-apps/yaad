@@ -28,9 +28,11 @@ yaad-library = { path = "../bricks/library" }
 yaad-meaning = { path = "../bricks/meaning" }
 yaad-models = { path = "../bricks/models" }
 yaad-layout = { path = "../bricks/layout" }
+yaad-place = { path = "../bricks/place" }
 yaad-query = { path = "../bricks/query" }
 yaad-raw = { path = "../bricks/raw" }
 yaad-scan = { path = "../bricks/scan", default-features = false }
+yaad-streets = { path = "../bricks/streets" }
 yaad-thumb = { path = "../bricks/thumb", default-features = false }
 yaad-tidy = { path = "../bricks/tidy" }
 yaad-update = { path = "../bricks/update" }

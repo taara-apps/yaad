@@ -217,3 +217,15 @@ entry.find:focus-within { box-shadow: inset 0 0 0 2px @accent_color; }
 .player scale > trough { background-color: rgba(255, 255, 255, .35); }
 .player scale > trough > highlight { background-color: white; }
 .player scale > trough > slider { min-width: 14px; min-height: 14px; margin: -5px; background-color: white; }
+
+/* ------------------------------------------------------------ places */
+.map-box { border-radius: 24px; box-shadow: @t_shadow_1; }
+.map:focus-visible { outline: 2px solid @accent_color; outline-offset: -2px; border-radius: 24px; }
+.zooms, button.over-map { background-color: @view_bg_color; box-shadow: @t_shadow_2; }
+button.over-map:hover { background-color: @t_fill; }
+.zooms { border-radius: 999px; }
+.zooms button { background: none; box-shadow: none; }
+.pinned { padding: 6px; }
+button.pin { min-width: 46px; min-height: 46px; padding: 3px; border-radius: 999px; background-color: @view_bg_color; box-shadow: @t_shadow_2; }
+.pinned .badge { margin: 2px; min-width: 10px; min-height: 22px; padding: 0 6px; border-radius: 999px; background-color: @accent_bg_color; color: @accent_fg_color; font-size: 12px; font-weight: 600; }
+button.credit { min-height: 20px; padding: 0 8px; margin: 8px; border-radius: 999px; background-color: @view_bg_color; font-size: 11px; font-weight: 400; }

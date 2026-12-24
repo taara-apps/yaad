@@ -75,6 +75,7 @@ pub struct Ui {
     entry: gtk::Entry,
     chips: gtk::Box,
     pages: gtk::Stack,
+    places: Rc<crate::places::Places>,
     /// The way through the folders, or what can be made on Albums.
     above: gtk::Box,
     note: gtk::Box,
@@ -272,6 +273,8 @@ impl Ui {
         pages.add_named(&over, Some("grid"));
         pages.add_named(&scroller(&note), Some("note"));
         pages.add_named(&scroller(&others), Some("library"));
+        let places = crate::places::Places::new();
+        pages.add_named(&places.view, Some("places"));
         let actions = gtk::Box::builder().spacing(8).valign(gtk::Align::End).css_classes(["actions"]).build();
         let with_actions = gtk::Overlay::builder().child(&pages).build();
         with_actions.add_overlay(&actions);
@@ -349,7 +352,7 @@ impl Ui {
 
         let ui = Rc::new(Ui {
             window, toasts, split, nav, rail, orbit, header, starts, ends, middle, groups, title, sub, big, big_sub, big_box,
-            find, entry, chips, pages, above, note, others, grid, months, actions, sizes, order, thumbs, viewer,
+            find, entry, chips, places, pages, above, note, others, grid, months, actions, sizes, order, thumbs, viewer,
             lib: lib.into(),
             state: RefCell::default(),
             settings: settings.into(),
@@ -926,7 +929,7 @@ impl Ui {
         }
         let mut trail = self.trail.borrow_mut();
         match &page {
-            Page::Thing(_) | Page::Person(_) => trail.push(old),
+            Page::Thing(_) | Page::Person(_) | Page::Place(_) => trail.push(old),
             Page::Folder(at) if !at.is_empty() => {
                 trail.clear();
                 if self.room.get() == Room::Phone {
@@ -1255,7 +1258,7 @@ impl Ui {
         let page = self.page.borrow();
         let grid = match *page {
             Page::Photos => self.group.get() == Group::All,
-            Page::Search | Page::Videos | Page::Favourites | Page::Trash | Page::Album(_) | Page::Thing(_) | Page::Person(_) | Page::Folder(_) => true,
+            Page::Search | Page::Videos | Page::Favourites | Page::Trash | Page::Album(_) | Page::Thing(_) | Page::Person(_) | Page::Place(_) | Page::Folder(_) => true,
             _ => false,
         };
         grid && !self.shown().is_empty()
@@ -1362,7 +1365,7 @@ impl Ui {
         self.big.set_text(&title);
         self.big_sub.set_text(&sub);
         self.big_sub.set_visible(!sub.is_empty());
-        self.big_box.set_visible(phone && !picking && !matches!(page, Page::Album(_) | Page::Thing(_) | Page::Person(_)));
+        self.big_box.set_visible(phone && !picking && !matches!(page, Page::Album(_) | Page::Thing(_) | Page::Person(_) | Page::Place(_)));
         self.window.set_title(Some(&format!("{title} – Yaad")));
         let kids = |b: &gtk::Box| {
             let mut all = Vec::new();
@@ -1430,6 +1433,11 @@ impl Ui {
                 (name.unwrap_or_else(|| "No Name Yet".into()), n())
             }
             Page::Thing(t) => (t.clone(), n()),
+            Page::Places => {
+                let n = crate::places::count(&state);
+                ("Places".into(), if n == 0 { String::new() } else { format!("{n} {}", if n == 1 { "place" } else { "places" }) })
+            }
+            Page::Place(at) => (crate::places::title(at), n()),
             Page::Album(a) => (state.album(*a).map(|a| a.name.clone()).unwrap_or_default(), n()),
             Page::Trash => ("Trash".into(), n()),
             Page::Library => ("Library".into(), String::new()),
@@ -1455,6 +1463,9 @@ impl Ui {
             ],
         )];
         let mut explore = vec![("People".to_owned(), "yaad-people-symbolic", Page::People, crate::people::covers(&s).len())];
+        if self.settings.borrow().places {
+            explore.push(("Places".to_owned(), "yaad-place-symbolic", Page::Places, crate::places::count(&s)));
+        }
         // Only there when a model has said something.
         if self.has_labels() {
             explore.push(("Things and Text".to_owned(), "yaad-text-symbolic", Page::Things, 0));
@@ -1609,8 +1620,13 @@ impl Ui {
                 .build();
             to.append(&b);
             items.insert(1, ("People", "yaad-people-symbolic", Page::People));
+            let mut at = 2;
+            if self.settings.borrow().places {
+                items.insert(at, ("Places", "yaad-place-symbolic", Page::Places));
+                at += 1;
+            }
             if self.has_labels() {
-                items.insert(2, ("Things", "yaad-text-symbolic", Page::Things));
+                items.insert(at, ("Things", "yaad-text-symbolic", Page::Things));
             }
         } else {
             items.push(("Library", "yaad-library-symbolic", Page::Library));
@@ -1815,7 +1831,7 @@ impl Ui {
         }
     }
 
-    fn side(&self) -> i32 {
+    pub fn side(&self) -> i32 {
         match self.room.get() {
             Room::Wide => 48,
             Room::Tablet => 24,
@@ -1833,6 +1849,7 @@ impl Ui {
         self.action_bar(&page);
         let covers = match &page {
             Page::Things => true,
+            Page::Places => crate::places::count(&self.state.borrow()) > 0,
             Page::People => !crate::people::covers(&self.state.borrow()).is_empty(),
             Page::Albums => !self.state.borrow().albums.is_empty() || !self.state.borrow().groups.is_empty(),
             Page::Folder(at) => !self.state.borrow().below(at).is_empty(),
@@ -1842,6 +1859,10 @@ impl Ui {
             clear(&self.note);
             self.empty(&page);
             return self.pages.set_visible_child_name("note");
+        }
+        if page == Page::Places {
+            self.places.fill(self);
+            return self.pages.set_visible_child_name("places");
         }
         self.pages.set_visible_child_name("grid");
         let width = self.width.get();
@@ -1894,13 +1915,17 @@ impl Ui {
                     if front.is_empty() {
                         continue;
                     }
-                    let mut places: Vec<String> = Vec::new();
-                    for p in l.iter().flat_map(|i| &i.places) {
-                        if !places.contains(p) {
-                            places.push(p.clone());
+                    let mut places: Vec<&str> = Vec::new();
+                    for p in l.iter().filter_map(|i| i.places.first()) {
+                        if !places.contains(&p.as_str()) {
+                            places.push(p);
                         }
                     }
-                    let sub = if places.is_empty() { counted(l.iter()) } else { places.join(", ") };
+                    let sub = match &places[..] {
+                        [] => counted(l.iter()),
+                        few if few.len() < 5 => few.join(", "),
+                        many => format!("{} and {} more places", many[..3].join(", "), many.len() - 3),
+                    };
                     lines.push(Line::Heading { title: format!("{} {y}", MONTHS[*m as usize - 1]), sub, month: Some((*y, *m)) });
                     self.wall(&mut lines, front, inner, &[], None);
                     lines.push(Line::Space(28));
@@ -1985,7 +2010,7 @@ impl Ui {
                     lines.push(Line::Space(8));
                 }
             }
-            Page::Album(_) | Page::Thing(_) | Page::Person(_) => {
+            Page::Album(_) | Page::Thing(_) | Page::Person(_) | Page::Place(_) => {
                 let state = self.state.borrow();
                 let album = if let Page::Album(a) = &page { state.album(*a) } else { None };
                 let kind = match album {
@@ -1993,6 +2018,7 @@ impl Ui {
                     Some(a) if !a.group.is_empty() => format!("Album in {}", a.group),
                     Some(_) => "Album".into(),
                     None if matches!(page, Page::Person(_)) => "Person".into(),
+                    None if matches!(page, Page::Place(_)) => "Place".into(),
                     None => "Thing".into(),
                 };
                 let who = if let Page::Person(who) = page { Some(who) } else { None };
@@ -2231,6 +2257,11 @@ impl Ui {
                 "No Favourites Yet",
                 "The photos you like, all in one place.".into(),
                 &["Open a photo you love", "Select the heart", "Come back here to see them all"],
+            ),
+            Page::Places => (
+                "No Places Yet",
+                "Photos that know where they were taken show here on a map. Phones can save that with each photo. For other photos, you can say it yourself:".into(),
+                &["Open a photo", "Select Details", "Press Edit next to Date and Place"],
             ),
             Page::Albums => ("No Albums Yet", "Put photos together that belong together.".into(), &[]),
             Page::Trash => ("Trash Is Empty", "Photos stay here for 30 days. Then they go to the computer’s own Trash.".into(), &[]),

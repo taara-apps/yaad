@@ -195,7 +195,7 @@ fn keep_up(
         }
         state = place(&folder);
         say(tell, Event::Scanning(true));
-        if let Err(e) = scan(&mut lib, &folder, tell).and_then(|()| look(&mut lib, thumbs, tell)) {
+        if let Err(e) = scan(&mut lib, &folder, tell).and_then(|()| name(&mut lib, tell)).and_then(|()| look(&mut lib, thumbs, tell)) {
             say(tell, Event::Folder(e));
         }
         if !say(tell, Event::Scanning(false)) {
@@ -332,6 +332,20 @@ fn doubles(lib: &Library) -> Result<HashSet<String>, yaad_library::Error> {
     let known = lib.lengths()?;
     let files: Vec<_> = known.iter().map(|k| (k.0.as_str(), k.1)).collect();
     Ok(yaad_scan::shots(&files).into_iter().flat_map(|s| s.into_iter().skip(1)).map(|i| known[i].0.clone()).collect())
+}
+
+/// What the places are called where photos were taken.
+fn name(lib: &mut Library, tell: &async_channel::Sender<Event>) -> Result<(), String> {
+    let new = lib.unnamed().map_err(|e| e.to_string())?;
+    if new.is_empty() {
+        return Ok(());
+    }
+    // Only opened when there is something to look up.
+    let towns = yaad_place::Towns::open();
+    let spots: Vec<_> = new.iter().map(|(id, at)| (*id, towns.at(at.0, at.1).as_ref().map(crate::places::write).unwrap_or_default())).collect();
+    lib.set_spots(&spots).map_err(|e| e.to_string())?;
+    say(tell, Event::Changed);
+    Ok(())
 }
 
 /// Colours, sharpness and likeness, for photos that don't have them.

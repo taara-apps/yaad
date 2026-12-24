@@ -40,6 +40,12 @@ pub struct Settings {
     pub sidebar: bool,
     /// The window as it was: width, height, and if it filled the screen.
     pub window: Option<(i32, i32, bool)>,
+    /// Say where photos were taken, and show them on a map.
+    pub places: bool,
+    /// May Yaad use the internet for what is below?
+    pub internet: bool,
+    /// Get the map with streets from OpenStreetMap.
+    pub streets: bool,
     /// Look for a newer Yaad once a day. Off until somebody asks for it.
     pub updates: bool,
     /// When it last looked, in seconds since 1970.
@@ -69,6 +75,9 @@ impl Default for Settings {
             row: 172.0,
             sidebar: true,
             window: None,
+            places: true,
+            internet: false,
+            streets: false,
             updates: false,
             checked: 0,
         }
@@ -99,7 +108,13 @@ impl Settings {
         let Ok(text) = std::fs::read_to_string(file()) else {
             return Settings::default();
         };
-        serde_json::from_str(&text).unwrap_or_else(|e| {
+        let read = serde_json::from_str::<Settings>(&text).map(|mut s| {
+            // Who asked for updates before there was one switch for all of it
+            // has said yes to the internet.
+            s.internet |= s.updates && !text.contains("\"internet\"");
+            s
+        });
+        read.unwrap_or_else(|e| {
             // Kept, so a slip while editing by hand costs nothing.
             let kept = file().with_extension("json.broken");
             eprintln!("yaad: settings can't be read ({e}); kept as {}", kept.display());
