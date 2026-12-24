@@ -12,7 +12,7 @@ heic = ["heifer/heic"]
 
 [dependencies]
 heifer = { version = "1.9", default-features = false, features = ["avif"] }
-imagesize = "0.14"
+imagesize = "0.15"
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 kamadak-exif = "0.6"
 walkdir = "2.5"
