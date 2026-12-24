@@ -36,6 +36,9 @@ when you empty it, the file moves to the computer's own Trash.
 - Places: a map with your photos, and what each place is called, without the internet. If you turn it
   on, the map also has streets, from OpenStreetMap
 - You can correct the date and the place of a photo. Yaad remembers it, and the file stays as it is
+- Memories: short stories of trips, full days, birthdays and this week in other years. You can play
+  them. No model makes them, only dates, places and the names you gave
+- Clean Up finds copies, similar shots, blurry photos and old screenshots. You decide what goes
 - A check for new versions, when you ask or once a day. It is off until you turn it on
 - Light and dark styles, and layouts for phones and tablets
 - People: Yaad groups the faces in your photos, and you give the names. It needs a download of 39 MB,
@@ -49,7 +52,7 @@ photo, and you can look at each of them.
 
 ## What's missing
 
-HDR photos, trimming a video, pets, memories, clean-up, import, sharing, the editor and the
+HDR photos, trimming a video, pets, import, sharing, the editor and the
 locked album. Yaad tells you about a new version, but doesn't install it.
 
 If something breaks, please [open an issue](https://github.com/taara-apps/yaad/issues).
