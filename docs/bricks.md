@@ -17,6 +17,8 @@ command-line tool put them together.
 | `objects` | Finds things in a photo, and makes the hole where one was; `models` runs the networks | `yaad-brick remove SEG.onnx MIGAN.onnx dog a.jpg b.jpg` |
 | `copy` | Writes the date, camera and place into a copy, or takes the place out of a photo or video | `yaad-brick safe a.jpg b.jpg` |
 | `import` | Copies photos from a card or a folder, without those that are there already | `yaad-brick import /media/card ~/Pictures` |
+| `labels` | Writes names, tags and places to an XMP file, and knows the files that others made | `cargo test -p yaad-labels` |
+| `vault` | Keeps files behind a password, in the [age](https://age-encryption.org) format, so other programs can open them too | `cargo test -p yaad-vault` |
 | `film` | Takes a picture out of a video, or makes a new video from a part of it, with GStreamer | `yaad-brick film a.mp4 512 a.jpg` |
 | `raw` | Makes a picture from what the sensor of a camera saw | `yaad-brick develop a.nef 2560 a.jpg` |
 | `place` | What a place is called, and the outlines of the world, without the internet | `yaad-brick place 45.42 -75.70` |
