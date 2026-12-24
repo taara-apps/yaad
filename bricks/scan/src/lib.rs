@@ -1,16 +1,17 @@
 //! Finds photos in folders and reads what the files say about themselves:
 //! size, date, place and camera. It changes nothing and remembers nothing.
 
+pub mod raw;
+
+use std::collections::HashMap;
 use std::fs::File;
-use std::io::BufReader;
-#[cfg(feature = "heic")]
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use exif::{In, Tag, Value};
+use exif::{Context, In, Tag, Value};
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 
-/// The kinds of file Yaad can show.
+/// The kinds of file Yaad can show, and those in [`raw`].
 pub const EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "webp", "gif", "tif", "tiff", "bmp",
     #[cfg(feature = "heic")] "heic",
@@ -42,6 +43,59 @@ pub fn is_photo(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+        || raw::is(path)
+}
+
+/// A camera can write a RAW and a JPEG of one shot, and people save a PNG
+/// next to it: the same name in the same folder. For each shot with a RAW and
+/// something else, where its files are in the list, the best to show first.
+pub fn shots(paths: &[&str]) -> Vec<Vec<usize>> {
+    let name = |p: &str| {
+        let p = Path::new(p);
+        Some((p.parent()?.to_owned(), p.file_stem()?.to_string_lossy().to_lowercase()))
+    };
+    let mut all: HashMap<_, Vec<(usize, usize)>> =
+        paths.iter().filter(|p| raw::is(Path::new(p))).filter_map(|p| Some((name(p)?, Vec::new()))).collect();
+    if all.is_empty() {
+        return Vec::new();
+    }
+    for (i, p) in paths.iter().enumerate() {
+        let Some(files) = name(p).and_then(|n| all.get_mut(&n)) else { continue };
+        let kind = Path::new(p).extension().unwrap_or_default().to_string_lossy().to_lowercase();
+        let first = ["jpg", "jpeg", "heic", "heif", "hif", "png"].iter().position(|k| *k == kind);
+        files.push((if raw::is(Path::new(p)) { 9 } else { first.unwrap_or(8) }, i));
+    }
+    let mut shots: Vec<Vec<usize>> = all
+        .into_values()
+        .filter(|files| files.len() > 1)
+        .map(|mut files| {
+            files.sort_unstable();
+            files.into_iter().map(|f| f.1).collect()
+        })
+        .collect();
+    shots.sort_unstable();
+    shots
+}
+
+/// What a file says about its photo, in one place or in several.
+#[derive(Default)]
+pub(crate) struct Said {
+    all: Vec<exif::Exif>,
+    apart: bool,
+}
+
+impl Said {
+    fn get(&self, tag: Tag) -> Option<&Value> {
+        // Canon has the lists apart, and doesn't say which is which. Others put
+        // the camera's facts in the first list.
+        let anywhere = self.apart || tag.context() == Context::Exif;
+        let bare = Tag(Context::Tiff, tag.number());
+        self.all.iter().find_map(|x| x.get_field(tag, In::PRIMARY).or_else(|| x.get_field(bare, In::PRIMARY).filter(|_| anywhere))).map(|f| &f.value)
+    }
+
+    pub(crate) fn uint(&self, tag: Tag) -> Option<u32> {
+        self.get(tag)?.get_uint(0)
+    }
 }
 
 /// Every photo under a folder, and what couldn't be read, if anything. Hidden
@@ -85,23 +139,23 @@ pub fn read(path: &Path) -> Result<Found, String> {
 
 fn read_it(path: &Path) -> Result<Found, String> {
     let (size, modified) = stamp(path)?;
-    let (mut width, mut height, upright) = self::size(path)?;
+    let (mut width, mut height, upright, said);
+    if raw::is(path) {
+        let (r, s) = raw::look_and_read(path, false)?;
+        (width, height, upright, said) = (r.width, r.height, true, s);
+    } else {
+        (width, height, upright) = self::size(path)?;
+        said = Said { all: inside(path).into_iter().collect(), apart: false };
+    }
     if width == 0 || height == 0 {
         return Err("the picture is empty".into());
     }
-    let exif = inside(path);
-    let exif = exif.as_ref();
-
-    let orientation = exif.and_then(|x| uint(x, Tag::Orientation)).unwrap_or(1);
+    let orientation = said.uint(Tag::Orientation).unwrap_or(1);
     // HEIF has its own word for this.
     if (5..=8).contains(&orientation) && !upright {
         std::mem::swap(&mut width, &mut height);
     }
-    let clock = exif.and_then(|x| {
-        [Tag::DateTimeOriginal, Tag::DateTimeDigitized]
-            .into_iter()
-            .find_map(|t| date(&text(x, t)?))
-    });
+    let clock = [Tag::DateTimeOriginal, Tag::DateTimeDigitized].into_iter().find_map(|t| date(&text(&said, t)?));
     let dated = clock.is_some();
     let taken = clock.unwrap_or_else(|| {
         Timestamp::from_second(modified).unwrap_or_default().to_zoned_datetime(TimeZone::system()).datetime()
@@ -114,9 +168,9 @@ fn read_it(path: &Path) -> Result<Found, String> {
         dated,
         width,
         height,
-        place: exif.and_then(place),
-        camera: exif.map(camera).unwrap_or_default(),
-        exposure: exif.map(exposure).unwrap_or_default(),
+        place: place(&said),
+        camera: camera(&said),
+        exposure: exposure(&said),
     })
 }
 
@@ -143,17 +197,31 @@ pub struct Preview {
 /// Found without decoding the photo.
 pub fn preview(path: &Path) -> Option<Preview> {
     std::panic::catch_unwind(|| {
+        if raw::is(path) {
+            return raw_preview(path);
+        }
         let x = inside(path)?;
         let number = |tag| Some(x.get_field(tag, In::THUMBNAIL)?.value.get_uint(0)? as usize);
         let from = number(Tag::JPEGInterchangeFormat)?;
         let jpeg = x.buf().get(from..from.checked_add(number(Tag::JPEGInterchangeFormatLength)?)?)?;
-        let turn = uint(&x, Tag::Orientation).and_then(|t| t.try_into().ok()).unwrap_or(1);
+        let turn = x.get_field(Tag::Orientation, In::PRIMARY).and_then(|f| f.value.get_uint(0)).and_then(|t| t.try_into().ok()).unwrap_or(1);
         let (w, h, upright) = size(path).ok()?;
         let shape = f64::from(w) / f64::from(h.max(1));
         let shape = if turn >= 5 && !upright { 1.0 / shape } else { shape };
         jpeg.starts_with(&[0xff, 0xd8]).then(|| Preview { jpeg: jpeg.to_vec(), turn, shape })
     })
     .ok()?
+}
+
+fn raw_preview(path: &Path) -> Option<Preview> {
+    let r = raw::look(path, false).ok()?;
+    let p = r.pictures.iter().find(|p| p.long() >= 120 && r.whole(p) && p.long() < 2000)?;
+    let mut f = File::open(path).ok()?;
+    f.seek(SeekFrom::Start(p.from)).ok()?;
+    // More than it takes. A JPEG says itself where it ends.
+    let mut jpeg = Vec::new();
+    f.take(u64::from(p.width) * u64::from(p.height) + (64 << 10)).read_to_end(&mut jpeg).ok()?;
+    Some(Preview { jpeg, turn: p.turn, shape: f64::from(r.width) / f64::from(r.height) })
 }
 
 #[cfg(feature = "heic")]
@@ -210,12 +278,8 @@ fn date(s: &str) -> Option<DateTime> {
     DateTime::strptime("%Y:%m:%d %H:%M:%S", s.trim()).ok()
 }
 
-fn uint(x: &exif::Exif, tag: Tag) -> Option<u32> {
-    x.get_field(tag, In::PRIMARY)?.value.get_uint(0)
-}
-
-fn text(x: &exif::Exif, tag: Tag) -> Option<String> {
-    match &x.get_field(tag, In::PRIMARY)?.value {
+fn text(x: &Said, tag: Tag) -> Option<String> {
+    match x.get(tag)? {
         Value::Ascii(parts) => {
             let s = String::from_utf8_lossy(parts.first()?);
             let s = s.trim_matches(|c: char| c == '\0' || c.is_whitespace());
@@ -225,16 +289,16 @@ fn text(x: &exif::Exif, tag: Tag) -> Option<String> {
     }
 }
 
-fn rational(x: &exif::Exif, tag: Tag) -> Option<f64> {
-    match &x.get_field(tag, In::PRIMARY)?.value {
+fn rational(x: &Said, tag: Tag) -> Option<f64> {
+    match x.get(tag)? {
         Value::Rational(v) => v.first().map(|r| r.to_f64()).filter(|v| v.is_finite()),
         _ => None,
     }
 }
 
-fn place(x: &exif::Exif) -> Option<(f64, f64)> {
+fn place(x: &Said) -> Option<(f64, f64)> {
     let axis = |tag, side, minus: char, max: f64| {
-        let Value::Rational(v) = &x.get_field(tag, In::PRIMARY)?.value else {
+        let Value::Rational(v) = x.get(tag)? else {
             return None;
         };
         let at = |i: usize| v.get(i).map_or(0.0, |r| r.to_f64());
@@ -250,7 +314,7 @@ fn place(x: &exif::Exif) -> Option<(f64, f64)> {
     (lat != 0.0 || lon != 0.0).then_some((lat, lon))
 }
 
-fn camera(x: &exif::Exif) -> String {
+fn camera(x: &Said) -> String {
     let make = text(x, Tag::Make).unwrap_or_default();
     let model = text(x, Tag::Model).unwrap_or_default();
     // "Canon" + "Canon EOS R8" is one Canon too many.
@@ -262,7 +326,7 @@ fn camera(x: &exif::Exif) -> String {
     }
 }
 
-fn exposure(x: &exif::Exif) -> String {
+fn exposure(x: &Said) -> String {
     let mut parts = Vec::new();
     if let Some(f) = rational(x, Tag::FNumber).filter(|f| *f > 0.0) {
         parts.push(format!("f/{}", (f * 10.0).round() / 10.0));
@@ -274,7 +338,7 @@ fn exposure(x: &exif::Exif) -> String {
             format!("{} s", (t * 10.0).round() / 10.0)
         });
     }
-    if let Some(iso) = uint(x, Tag::PhotographicSensitivity).filter(|i| *i > 0) {
+    if let Some(iso) = x.uint(Tag::PhotographicSensitivity).filter(|i| *i > 0) {
         parts.push(format!("ISO {iso}"));
     }
     parts.join(", ")
@@ -310,6 +374,43 @@ mod tests {
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["a.JPG", "b.png"]);
+    }
+
+    #[test]
+    fn puts_the_files_of_a_shot_together() {
+        let paths = ["/a/1.NEF", "/a/1.png", "/a/1.jpg", "/b/1.jpg", "/a/2.jpg", "/a/2.png", "/a/3.dng", "/b/IMG_4.CR3", "/b/img_4.HEIC"];
+        assert_eq!(shots(&paths), [vec![2, 1, 0], vec![8, 7]]);
+        assert!(shots(&paths[1..7]).is_empty(), "without a RAW, names mean nothing");
+    }
+
+    #[test]
+    fn reads_a_raw_file_by_the_picture_inside() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("DSC_1.NEF");
+        let mut inside = jpeg(false);
+        inside.truncate(inside.len() - 15);
+        inside.extend([0xff, 0xc0, 0, 17, 8, 0, 200, 1, 44, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 0xff, 0xda, 0, 2]);
+        // At the start, or far into the file, where a few cameras put it.
+        for at in [64, 3 << 20] {
+            let mut b = vec![0; at];
+            b.extend(&inside);
+            b.extend([0; 5000]);
+            std::fs::write(&p, &b).unwrap();
+            let raw = raw::look(&p, true).unwrap();
+            assert_eq!((raw.pictures.len(), raw.pictures[0].from), (1, at as u64));
+            if at > 64 {
+                continue;
+            }
+            assert_eq!((raw.width, raw.height, raw.pictures[0].turn), (200, 300, 6), "upright");
+            assert!(raw.whole(&raw.pictures[0]));
+            let bars = raw::Inside { width: 300, height: 300, ..raw.pictures[0] };
+            assert!(!raw.whole(&bars), "not with black bars");
+            assert_eq!(read(&p).unwrap().taken, "2025-07-18 20:31:05");
+        }
+        for nonsense in [&b""[..], b"II*\0\xff\xff\xff\xff", &[0xff; 9000], b"FUJIFILMCCD-RAW "] {
+            std::fs::write(&p, nonsense).unwrap();
+            assert!(read(&p).is_err());
+        }
     }
 
     #[test]
