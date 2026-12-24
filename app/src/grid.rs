@@ -131,6 +131,9 @@ struct Built {
     item: gtk::ListItem,
     line: gtk::Widget,
     pictures: Vec<Picture>,
+    /// Photos that are not on their row yet: the list makes some 200 rows at
+    /// a time, and only a few of them come near the screen.
+    tiles: Vec<Tile>,
     near: bool,
 }
 
@@ -202,11 +205,12 @@ impl Grid {
         let weak = Rc::downgrade(&me);
         factory.connect_bind(move |_, o| {
             let (Some(me), (li, Some(line))) = (weak.upgrade(), line(o)) else { return };
-            let line = me.build(&line);
-            li.set_child(Some(&line));
+            let built = me.build(&line);
+            li.set_child(Some(&built));
             let pictures = me.fresh.take();
-            let any = !pictures.is_empty();
-            me.built.borrow_mut().push(Built { item: li, line, pictures, near: false });
+            let tiles = if let Line::Photos { tiles, .. } = line { tiles } else { Vec::new() };
+            let any = !pictures.is_empty() || !tiles.is_empty();
+            me.built.borrow_mut().push(Built { item: li, line: built, pictures, tiles, near: false });
             if any {
                 me.look();
             }
@@ -306,6 +310,7 @@ impl Grid {
                 let away = first.saturating_sub(at).max(at.saturating_sub(*last));
                 if !b.near && away <= screen {
                     b.near = true;
+                    me.fill(b);
                     b.pictures.iter().for_each(|p| me.thumbs.show(&p.slot, &p.key, p.size));
                 } else if b.near && away > screen * 2 {
                     b.near = false;
@@ -318,6 +323,14 @@ impl Grid {
             }
             glib::ControlFlow::Break
         });
+    }
+
+    fn fill(self: &Rc<Self>, b: &mut Built) {
+        let Some(row) = b.line.downcast_ref::<gtk::Fixed>() else { return };
+        for t in std::mem::take(&mut b.tiles) {
+            row.put(&self.tile(&t), f64::from(t.x), f64::from(t.y));
+        }
+        b.pictures.append(&mut self.fresh.borrow_mut());
     }
 
     /// Show these lines, this far from the sides. Those that stay the same
@@ -416,27 +429,40 @@ impl Grid {
                 self.view.scroll_to(self.store.n_items() - 1, gtk::ListScrollFlags::NONE, None);
             }
             Key::Tab | Key::ISO_Left_Tab => {
-                if self.here().is_none() {
-                    return false;
+                let Some((line, _)) = self.here() else { return false };
+                let way = if key == Key::ISO_Left_Tab { gtk::DirectionType::TabBackward } else { gtk::DirectionType::TabForward };
+                // Tab goes on to each button, but not to each photo.
+                if self.in_rows(line) || !(self.within(line, way) || self.step(line, key == Key::Tab)) {
+                    (self.did)(Did::Leave(way));
                 }
-                let back = key == Key::ISO_Left_Tab;
-                (self.did)(Did::Leave(if back { gtk::DirectionType::TabBackward } else { gtk::DirectionType::TabForward }));
                 return true;
             }
             Key::Left | Key::Right | Key::Up | Key::Down => {
                 let Some(from) = self.here() else { return false };
-                let way = match key {
-                    Key::Left => Way::Left,
-                    Key::Right => Way::Right,
-                    Key::Up => Way::Up,
-                    _ => Way::Down,
+                let (way, turn) = match key {
+                    Key::Left => (Way::Left, gtk::DirectionType::Left),
+                    Key::Right => (Way::Right, gtk::DirectionType::Right),
+                    Key::Up => (Way::Up, gtk::DirectionType::Up),
+                    _ => (Way::Down, gtk::DirectionType::Down),
                 };
+                let on = matches!(way, Way::Right | Way::Down);
+                if !self.in_rows(from.0) {
+                    if !self.within(from.0, turn) {
+                        self.step(from.0, on);
+                    }
+                    return true;
+                }
                 if let Some((line, n)) = beside(&self.lines.borrow(), from, way) {
                     self.view.scroll_to(line as u32, gtk::ListScrollFlags::NONE, None);
-                    let to = self.built.borrow().iter().find(|b| b.item.position() as usize == line).map(|b| b.line.clone());
+                    let to = self.built.borrow_mut().iter_mut().find(|b| b.item.position() as usize == line).map(|b| {
+                        self.fill(b);
+                        b.line.clone()
+                    });
                     if let Some(b) = to.and_then(|l| kids(&l).nth(n)) {
                         b.grab_focus();
                     }
+                } else {
+                    self.step(from.0, on);
                 }
                 return true;
             }
@@ -452,8 +478,41 @@ impl Grid {
     fn here(&self) -> Option<(usize, usize)> {
         let focus = self.view.root()?.focus()?;
         let built = self.built.borrow();
-        let b = built.iter().find(|b| !b.pictures.is_empty() && focus.is_ancestor(&b.line))?;
+        let b = built.iter().find(|b| focus.is_ancestor(&b.line))?;
         Some((b.item.position() as usize, kids(&b.line).position(|k| k == focus || focus.is_ancestor(&k))?))
+    }
+
+    /// Photos and covers have places that `beside` knows. Other lines are
+    /// cards and buttons.
+    fn in_rows(&self, line: usize) -> bool {
+        matches!(self.lines.borrow().get(line), Some(Line::Photos { .. } | Line::Covers { .. }))
+    }
+
+    /// On to the next button in this line, if there is one.
+    fn within(self: &Rc<Self>, line: usize, way: gtk::DirectionType) -> bool {
+        let line = self.built.borrow_mut().iter_mut().find(|b| b.item.position() as usize == line).map(|b| {
+            self.fill(b);
+            b.line.clone()
+        });
+        line.is_some_and(|l| l.child_focus(way))
+    }
+
+    /// On to the next line that takes the keyboard, or back to the one before.
+    fn step(self: &Rc<Self>, from: usize, on: bool) -> bool {
+        let takes = |l: &Line| !matches!(l, Line::Space(_) | Line::Heading { .. });
+        let to = {
+            let lines = self.lines.borrow();
+            if on { (from + 1..lines.len()).find(|i| takes(&lines[*i])) } else { (0..from).rev().find(|i| takes(&lines[*i])) }
+        };
+        let Some(to) = to else { return false };
+        self.view.scroll_to(to as u32, gtk::ListScrollFlags::NONE, None);
+        let way = if on { gtk::DirectionType::TabForward } else { gtk::DirectionType::TabBackward };
+        let me = self.clone();
+        // A line that was out of sight has its place a little later.
+        glib::timeout_add_local_once(std::time::Duration::from_millis(40), move || {
+            me.within(to, way);
+        });
+        true
     }
 
     fn enter(&self) {
@@ -472,7 +531,10 @@ impl Grid {
     }
 
     /// The keyboard is at this photo.
-    pub fn focus(&self, id: i64) -> bool {
+    pub fn focus(self: &Rc<Self>, id: i64) -> bool {
+        if let Some(b) = self.built.borrow_mut().iter_mut().find(|b| b.tiles.iter().any(|t| t.item.id() == id)) {
+            self.fill(b);
+        }
         self.shown.borrow().get(&id).is_some_and(|s| s.button.grab_focus())
     }
 
@@ -573,7 +635,7 @@ impl Grid {
             });
             row.append(&b);
         }
-        card.append(&gtk::ScrolledWindow::builder().vscrollbar_policy(gtk::PolicyType::Never).child(&row).build());
+        card.append(&gtk::ScrolledWindow::builder().focusable(false).vscrollbar_policy(gtk::PolicyType::Never).child(&row).build());
         card.upcast()
     }
 
@@ -599,6 +661,7 @@ impl Grid {
             row.append(&button);
         }
         gtk::ScrolledWindow::builder()
+            .focusable(false)
             .vscrollbar_policy(gtk::PolicyType::Never)
             .hscrollbar_policy(gtk::PolicyType::External)
             .child(&row)
@@ -643,12 +706,9 @@ impl Grid {
                 b.upcast()
             }
             Line::Photos { tiles, height, gap } => {
-                let b = gtk::Fixed::builder().margin_start(side).margin_end(side).margin_bottom(*gap).build();
-                b.set_height_request(*height);
-                for t in tiles {
-                    b.put(&self.tile(t), f64::from(t.x), f64::from(t.y));
-                }
-                b.upcast()
+                // As wide as it will be; `fill` puts the photos there.
+                let wide = tiles.iter().map(|t| t.x + t.width).max().unwrap_or(0);
+                gtk::Fixed::builder().margin_start(side).margin_end(side).margin_bottom(*gap).width_request(wide).height_request(*height).build().upcast()
             }
             Line::Covers { covers, width, height } => {
                 let b = page(gtk::Orientation::Horizontal, 24);
