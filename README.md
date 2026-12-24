@@ -34,11 +34,12 @@ when you empty it, the file moves to the computer's own Trash.
 - Light and dark styles, and layouts for phones and tablets
 - Tags, captions and text from a [model you add yourself](docs/models.md). Yaad comes with none.
 
-It opens JPEG, HEIC, PNG, WebP, GIF, TIFF and BMP files.
+It opens JPEG, HEIC, PNG, WebP, GIF, TIFF, BMP and camera RAW files. A RAW and its JPEG are one photo,
+and you can look at each of them.
 
 ## What's missing
 
-RAW and HDR photos, videos, Live Photos, people and pets, places on a map, memories, clean-up,
+HDR photos, videos, Live Photos, people and pets, places on a map, memories, clean-up,
 import, sharing, the editor and the locked album. Yaad tells you about a new version, but doesn't
 install it. You can't correct a photo's date or place yet either.
 
