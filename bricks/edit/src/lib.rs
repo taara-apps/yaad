@@ -311,6 +311,51 @@ impl Edit {
     }
 }
 
+/// Hides what is in these places, as left, top, width and height from 0 to 1.
+/// So little is left of a face that nobody can bring it back.
+pub fn blur(img: &mut RgbImage, places: &[[f64; 4]]) {
+    const CELLS: u32 = 5;
+    let (w, h) = (f64::from(img.width()), f64::from(img.height()));
+    for &[x, y, wide, tall] in places {
+        // A little more than the face, with its hair and chin.
+        let (rx, ry) = (wide * w * 0.65, tall * h * 0.68);
+        let (cx, cy) = ((x + wide / 2.0) * w, (y + tall / 2.0) * h);
+        let (left, top) = ((cx - rx).max(0.0), (cy - ry).max(0.0));
+        let (right, bottom) = ((cx + rx).min(w), (cy + ry).min(h));
+        if right - left < 1.0 || bottom - top < 1.0 {
+            continue;
+        }
+        let (dx, dy) = ((right - left) / f64::from(CELLS), (bottom - top) / f64::from(CELLS));
+        let few = RgbImage::from_fn(CELLS, CELLS, |i, j| {
+            let from = |c: u32, d: f64, start: f64| (start + f64::from(c) * d) as u32;
+            let (x0, y0) = (from(i, dx, left), from(j, dy, top));
+            let (x1, y1) = (from(i + 1, dx, left).max(x0 + 1).min(img.width()), from(j + 1, dy, top).max(y0 + 1).min(img.height()));
+            let (mut sum, mut n) = ([0u64; 3], 0);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let p = img.get_pixel(x, y).0;
+                    (0..3).for_each(|c| sum[c] += u64::from(p[c]));
+                    n += 1;
+                }
+            }
+            image::Rgb(sum.map(|s| (s / n.max(1)) as u8))
+        });
+        for y in top as u32..bottom.ceil() as u32 {
+            for x in left as u32..right.ceil() as u32 {
+                let (fx, fy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let far = ((fx - cx) / rx).hypot((fy - cy) / ry);
+                let much = ((1.0 - far) / 0.12).clamp(0.0, 1.0);
+                if much == 0.0 {
+                    continue;
+                }
+                let new = between(&few, (fx - left) / dx - 0.5, (fy - top) / dy - 0.5);
+                let p = img.get_pixel_mut(x, y);
+                (0..3).for_each(|c| p.0[c] = (f64::from(p.0[c]) * (1.0 - much) + new[c] * much).round() as u8);
+            }
+        }
+    }
+}
+
 fn nearest(img: &RgbImage, x: f64, y: f64) -> [f64; 3] {
     let x = (x.round().max(0.0) as u32).min(img.width() - 1);
     let y = (y.round().max(0.0) as u32).min(img.height() - 1);
@@ -522,5 +567,16 @@ mod tests {
         // A face at the other end has to stay.
         let kept = best_crop(&img, 1.25, &[[0.0, 0.4, 0.1, 0.2]]);
         assert!(kept.is_none_or(|(c, s)| Edit { ratio: Some(1.25), closer: c, shift: s, ..Edit::default() }.back((0.0, 0.5), (300, 200)).0 < 0.01));
+    }
+
+    #[test]
+    fn a_blurred_face_is_gone() {
+        // Stripes, so that anything left of it would be seen.
+        let mut img = RgbImage::from_fn(200, 200, |x, _| image::Rgb(if x % 4 < 2 { [255; 3] } else { [0; 3] }));
+        let was = img.clone();
+        blur(&mut img, &[[0.3, 0.3, 0.4, 0.4], [0.95, 0.95, 0.3, 0.3], [0.5, 0.5, 0.0, 0.0]]);
+        let row: Vec<u8> = (70..130).map(|x| img.get_pixel(x, 100).0[0]).collect();
+        assert!(row.iter().all(|v| (90..166).contains(v)), "{row:?}");
+        assert_eq!(img.get_pixel(20, 100), was.get_pixel(20, 100));
     }
 }
