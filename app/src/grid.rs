@@ -300,6 +300,7 @@ impl Grid {
         };
         self.lines.replace(lines);
         if cut > 0 || !new.is_empty() {
+            let top = self.scroll.vadjustment().value() < 1.0;
             self.store.splice(start as u32, cut as u32, &new);
         }
     }
