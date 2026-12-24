@@ -45,7 +45,10 @@ pub struct Ui {
     groups: gtk::Box,
     title: gtk::Label,
     sub: gtk::Label,
+    /// The page's name on phones, with what is on it.
     big: gtk::Label,
+    big_sub: gtk::Label,
+    big_box: gtk::Box,
     find: gtk::Box,
     entry: gtk::Entry,
     chips: gtk::Box,
@@ -57,6 +60,9 @@ pub struct Ui {
     grid: Rc<Grid>,
     months: gtk::Box,
     actions: gtk::Box,
+    /// The parts of View Options.
+    sizes: gtk::Box,
+    order: gtk::Box,
     pub thumbs: Rc<Thumbs>,
     pub viewer: Rc<Viewer>,
 
@@ -121,15 +127,18 @@ impl Ui {
         size.set_value(settings.row);
         size.set_width_request(224);
         let size_box = gtk::Box::new(vertical, 12);
-        size_box.append(&words("Photo Size", "name"));
-        size_box.append(&size);
-        size_box.append(&words("Sort By", "name"));
+        let (sizes, order) = (gtk::Box::new(vertical, 12), gtk::Box::new(vertical, 12));
+        sizes.append(&words("Photo Size", "name"));
+        sizes.append(&size);
+        order.append(&words("Sort By", "name"));
+        size_box.append(&sizes);
+        size_box.append(&order);
         let sorts = gtk::Box::builder().css_classes(["segments"]).homogeneous(true).build();
         let taken = gtk::ToggleButton::builder().label("Date Taken").active(!settings.by_added).build();
         let added = gtk::ToggleButton::builder().label("Date Added").active(settings.by_added).group(&taken).build();
         sorts.append(&taken);
         sorts.append(&added);
-        size_box.append(&sorts);
+        order.append(&sorts);
         let sizing = gtk::MenuButton::builder()
             .icon_name("yaad-size-symbolic")
             .tooltip_text("View Options")
@@ -167,9 +176,10 @@ impl Ui {
         header.pack_end(&ends);
 
         // The page under it.
-        let big = words("", "big");
-        big.set_margin_start(16);
-        big.set_margin_bottom(8);
+        let (big, big_sub) = (words("", "big"), words("", "sub"));
+        let big_box = gtk::Box::builder().orientation(vertical).margin_start(16).margin_bottom(8).build();
+        big_box.append(&big);
+        big_box.append(&big_sub);
         let entry = gtk::Entry::builder()
             .placeholder_text("Search people, places, things or text")
             .primary_icon_name("system-search-symbolic")
@@ -216,7 +226,7 @@ impl Ui {
 
         let body = gtk::Box::builder().orientation(vertical).hexpand(true).build();
         body.append(&header);
-        body.append(&big);
+        body.append(&big_box);
         body.append(&find);
         let above = gtk::Box::builder().orientation(vertical).build();
         body.append(&above);
@@ -271,8 +281,8 @@ impl Ui {
             .build();
 
         let ui = Rc::new(Ui {
-            window, toasts, split, nav, rail, orbit, header, starts, ends, middle, groups, title, sub, big,
-            find, entry, chips, pages, above, note, others, grid, months, actions, thumbs, viewer,
+            window, toasts, split, nav, rail, orbit, header, starts, ends, middle, groups, title, sub, big, big_sub, big_box,
+            find, entry, chips, pages, above, note, others, grid, months, actions, sizes, order, thumbs, viewer,
             lib: lib.into(),
             state: RefCell::default(),
             settings: settings.into(),
@@ -845,11 +855,30 @@ impl Ui {
             self.trail.borrow_mut().clear();
         }
         self.navigation();
+        self.place_groups();
         self.bar();
         self.finder();
         self.above();
         self.content();
         self.show_picked();
+    }
+
+    /// Years, Months and All are in the bar, or under the page's name on phones.
+    /// Not while the window changes its size: it would keep the old height.
+    fn place_groups(&self) {
+        let phone = self.room.get() == Room::Phone;
+        let below = self.groups.parent().as_ref() == Some(self.big_box.upcast_ref());
+        if phone && !below {
+            self.middle.remove(&self.groups);
+            self.groups.set_halign(gtk::Align::Start);
+            self.groups.set_margin_top(12);
+            self.big_box.append(&self.groups);
+        } else if !phone && below {
+            self.big_box.remove(&self.groups);
+            self.groups.set_halign(gtk::Align::Center);
+            self.groups.set_margin_top(0);
+            self.middle.add_named(&self.groups, Some("groups"));
+        }
     }
 
     /// The bar on top.
@@ -859,13 +888,16 @@ impl Ui {
         let phone = self.room.get() == Room::Phone;
         let (title, sub) = self.titles(&page);
         let groups = page == Page::Photos && !picking;
-        self.middle.set_visible_child_name(if groups { "groups" } else { "title" });
-        self.middle.set_visible(picking || groups || !phone);
+        self.groups.set_visible(groups);
+        self.middle.set_visible_child_name(if groups && !phone { "groups" } else { "title" });
+        self.middle.set_visible(picking || !phone);
         self.title.set_text(&title);
         self.sub.set_text(&sub);
         self.sub.set_visible(!picking && !sub.is_empty());
         self.big.set_text(&title);
-        self.big.set_visible(phone && !picking && !matches!(page, Page::Album(_) | Page::Thing(_)));
+        self.big_sub.set_text(&sub);
+        self.big_sub.set_visible(!sub.is_empty());
+        self.big_box.set_visible(phone && !picking && !matches!(page, Page::Album(_) | Page::Thing(_)));
         self.window.set_title(Some(&format!("{title} – Yaad")));
         let kids = |b: &gtk::Box| {
             let mut all = Vec::new();
@@ -884,7 +916,9 @@ impl Ui {
         let ends = kids(&self.ends);
         ends[0].set_visible(picking);
         ends[1].set_visible(!picking && self.can_select());
-        ends[2].set_visible(!picking && self.can_select() && !phone);
+        ends[2].set_visible(!picking && self.can_select() && (!phone || page == Page::Photos));
+        self.sizes.set_visible(!phone);
+        self.order.set_visible(page == Page::Photos);
         ends[3].set_visible(!picking && !phone);
         ends[4].set_visible(!picking);
         if page == Page::Search {

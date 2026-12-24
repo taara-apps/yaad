@@ -100,7 +100,7 @@ tooltip.background { border-radius: 9999px; background-color: @t_inkline; color:
 .wall > row { padding: 0; background: none; border-radius: 0; }
 .tile { padding: 0; min-width: 0; min-height: 0; border-radius: 8px; background: none; box-shadow: none; font-weight: 400; }
 .tile > overlay { border-radius: 8px; background-color: @t_fill; }
-.square .tile, .square .tile > overlay { border-radius: 0; }
+.phone .tile:not(.album), .phone .tile:not(.album) > overlay, .phone .picked .ring { border-radius: 0; }
 .cover, .tile .cover { border-radius: 16px; background-color: @t_fill; }
 .tile.album { border-radius: 16px; }
 .badge { margin: 6px; min-height: 24px; padding: 0 8px; border-radius: 9999px; background-color: alpha(black, 0.6); color: white; font-size: 12px; font-weight: 400; }
@@ -156,7 +156,7 @@ floating-sheet > dimming, bottom-sheet > dimming { background-color: @t_scrim; }
 .phone headerbar { border-bottom-color: transparent; }
 .phone button:not(.tile):not(.chip) { min-height: 44px; }
 .phone button.image-button { min-width: 44px; }
-.phone windowcontrols button, .phone .segments > button, .phone .film button { min-height: 28px; min-width: 28px; }
+.phone windowcontrols button:not(.tile):not(.chip), .phone .segments > button:not(.tile):not(.chip), .phone .film button:not(.tile):not(.chip) { min-height: 28px; min-width: 28px; }
 
 /* The rows of a wall are only lines: the photos in them show the focus. */
 .wall > row, .wall > row:focus-visible { outline: none; }
@@ -174,4 +174,4 @@ button.pickone, togglebutton.pickone { border-radius: 999px; }
 .face { border-radius: 8px; background-color: alpha(currentColor, .1); }
 .phone .segments button { padding: 0 10px; }
 .phone headerbar { padding: 0 4px; }
-.phone windowcontrols button { min-width: 34px; min-height: 34px; margin: 5px 0; }
+.phone windowcontrols button { margin: 8px 0; }
