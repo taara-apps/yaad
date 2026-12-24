@@ -157,6 +157,23 @@ impl Library {
         tx.commit()
     }
 
+    /// What is remembered of every file, gone ones too: path, size, modified.
+    pub fn files(&self) -> Result<Vec<(String, u64, i64)>> {
+        self.db
+            .prepare("SELECT path, size, modified FROM photos ORDER BY id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64, r.get(2)?)))?
+            .collect()
+    }
+
+    /// These files have a new name or place. All that is known of them stays.
+    pub fn moved(&mut self, files: &[(String, String)]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (from, to) in files {
+            tx.execute("UPDATE OR IGNORE photos SET path = ?2, missing = 0 WHERE path = ?1", [from, to])?;
+        }
+        tx.commit()
+    }
+
     /// Hide photos whose files are gone. They are kept in the library, so a
     /// file that comes back is still a favourite.
     pub fn gone(&mut self, paths: &[String]) -> Result<()> {
@@ -393,6 +410,11 @@ mod tests {
         let mut l = two();
         l.set_favourite(&[1], true).unwrap();
         l.gone(&["/a".into()]).unwrap();
+        // Renamed while gone: still the favourite.
+        l.moved(&[("/a".into(), "/z".into())]).unwrap();
+        assert!(l.photos().unwrap().iter().any(|p| p.file.path == "/z" && p.favourite && p.id == 1));
+        l.moved(&[("/z".into(), "/a".into())]).unwrap();
+        l.gone(&["/a".into()]).unwrap();
         assert_eq!(l.photos().unwrap().len(), 1);
         assert!(!l.known().unwrap().contains_key("/a"));
         l.put(&[new("/a", "2026-01-01 00:00:00")]).unwrap();
@@ -403,6 +425,9 @@ mod tests {
     #[test]
     fn a_changed_photo_is_looked_at_again() {
         let mut l = two();
+        l.moved(&[("/a".into(), "/new/a".into())]).unwrap();
+        assert_eq!(l.photos().unwrap().remove(1).file.path, "/new/a");
+        l.moved(&[("/new/a".into(), "/a".into())]).unwrap();
         l.set_look(1, u64::MAX, 2.0, &["Blue"]).unwrap();
         l.learn(1, "m", &[("thing", "Dog")]).unwrap();
         assert_eq!(l.unseen("m").unwrap().len(), 1);
