@@ -56,6 +56,8 @@ pub struct Ui {
     pub toasts: adw::ToastOverlay,
     /// Photos are being copied into the library.
     pub importing: Cell<bool>,
+    /// So many photos are left to look at for Clean Up.
+    measuring: Cell<usize>,
     /// The files with labels beside the photos.
     pub beside: crate::labels::Beside,
     /// The last message with an Undo.
@@ -401,6 +403,7 @@ impl Ui {
             fetch: Default::default(),
             fetching: RefCell::default(),
             importing: Cell::new(false),
+            measuring: Cell::new(0),
             beside: Default::default(),
             memory: gio::MemoryMonitor::dup_default(),
             power: gio::PowerProfileMonitor::get_default(),
@@ -542,6 +545,12 @@ impl Ui {
     fn heard(self: &Rc<Self>, e: Event) {
         match e {
             Event::Changed => self.reload(),
+            Event::Measuring(left) => {
+                self.measuring.set(left);
+                if *self.page.borrow() == Page::CleanUp {
+                    self.later();
+                }
+            }
             Event::Scenes => {
                 self.sense.photos();
                 self.later();
@@ -1008,6 +1017,9 @@ impl Ui {
         self.fresh.set(true);
         if page == Page::Search {
             self.entry.set_text("");
+        }
+        if page == Page::CleanUp {
+            self.work.measure();
         }
         self.draw();
         if page == Page::Search {
@@ -1511,7 +1523,10 @@ impl Ui {
                 ("Places".into(), if n == 0 { String::new() } else { format!("{n} {}", if n == 1 { "place" } else { "places" }) })
             }
             Page::Place(at) => (crate::places::title(at), n()),
-            Page::CleanUp => ("Clean Up".into(), String::new()),
+            Page::CleanUp => ("Clean Up".into(), match self.measuring.get() {
+                0 => String::new(),
+                n => format!("Looking for blurry photos, {n} left"),
+            }),
             Page::Memories => {
                 let n = state.memories().len();
                 ("Memories".into(), if n == 0 { String::new() } else { format!("{n} {}", if n == 1 { "memory" } else { "memories" }) })
@@ -2499,6 +2514,7 @@ impl Ui {
                 "Photos that only you should see go here.".into(),
                 &["Select photos", "Press Add to Album", "Choose Locked Album"],
             ),
+            Page::CleanUp if self.measuring.get() > 0 => ("Looking at Your Photos", format!("{} left to look at.", self.measuring.get()), &[]),
             Page::CleanUp => ("All Tidy", "Yaad looks again when you add photos.".into(), &[]),
             Page::Memories => ("No Memories Yet", "Yaad makes short stories of your trips, full days and people. They come as your library grows.".into(), &[]),
             Page::Places => (

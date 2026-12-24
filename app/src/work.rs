@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,8 @@ use crate::sense::Seer;
 use crate::thumbs::SIZE;
 
 pub enum Event {
+    /// So many photos are left to measure.
+    Measuring(usize),
     /// The library is different now.
     Changed,
     /// Finding photos: true when it begins, false when it's done.
@@ -40,6 +42,8 @@ pub enum Event {
 }
 
 enum Files {
+    /// Measure how blurry all photos are.
+    Measure,
     Folder(PathBuf, bool),
     Touched,
     Quit,
@@ -95,6 +99,11 @@ impl Work {
 
     pub fn folder(&self, folder: &Path, watch: bool) {
         let _ = self.files.send(Files::Folder(folder.to_owned(), watch));
+    }
+
+    /// Somebody wants to know which photos are blurry.
+    pub fn measure(&self) {
+        let _ = self.files.send(Files::Measure);
     }
 
     pub fn models(&self, on: Vec<Pack>, eyes: Option<Eyes>, sense: Option<&'static Set>, limits: Limits) {
@@ -157,10 +166,31 @@ fn keep_up(
     // Held for as long as it should watch.
     let mut _watcher = None;
     let (mut watched, mut state) = (false, Place::Gone);
+    // Photos to measure when there is nothing else to do.
+    let mut todo: Vec<yaad_library::Photo> = Vec::new();
+    let mut told = Instant::now();
     loop {
         // A folder that isn't there can't be watched, and a disk that is
         // plugged in makes no event: look for it now and then.
-        let order = if watched && state != Place::Filled {
+        let order = if !todo.is_empty() {
+            match orders.try_recv() {
+                Ok(o) => o,
+                Err(TryRecvError::Disconnected) => return,
+                Err(TryRecvError::Empty) => {
+                    let some: Vec<_> = todo.drain(todo.len().saturating_sub(32)..).collect();
+                    blur(&mut lib, thumbs, &some);
+                    // Not each time: the page is drawn again for it.
+                    if todo.len() % 256 < 32 {
+                        say(tell, Event::Measuring(todo.len()));
+                    }
+                    if todo.is_empty() || told.elapsed() > Duration::from_secs(5) {
+                        say(tell, Event::Changed);
+                        told = Instant::now();
+                    }
+                    continue;
+                }
+            }
+        } else if watched && state != Place::Filled {
             match orders.recv_timeout(Duration::from_secs(5)) {
                 Ok(o) => o,
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -173,6 +203,10 @@ fn keep_up(
         };
         match order {
             Files::Quit => return,
+            Files::Measure => {
+                todo = unmeasured(&lib, thumbs, true).unwrap_or_default();
+                continue;
+            }
             Files::Folder(f, watch) => {
                 (folder, watched) = (f, watch);
                 _watcher = if watch { watch_folder(&folder, touch.clone()) } else { None };
@@ -183,6 +217,7 @@ fn keep_up(
                 while start.elapsed() < Duration::from_secs(20) {
                     match orders.recv_timeout(Duration::from_millis(1200)) {
                         Ok(Files::Touched) => {}
+                        Ok(Files::Measure) => todo = unmeasured(&lib, thumbs, true).unwrap_or_default(),
                         Ok(Files::Folder(f, watch)) => {
                             (folder, watched) = (f, watch);
                             _watcher = if watch { watch_folder(&folder, touch.clone()) } else { None };
@@ -195,13 +230,18 @@ fn keep_up(
         }
         state = place(&folder);
         say(tell, Event::Scanning(true));
-        if let Err(e) = scan(&mut lib, &folder, tell).and_then(|()| name(&mut lib, tell)).and_then(|()| look(&mut lib, thumbs, tell)).and_then(|()| blur(&mut lib, thumbs, tell)) {
+        if let Err(e) = scan(&mut lib, &folder, tell).and_then(|()| name(&mut lib, tell)).and_then(|()| look(&mut lib, thumbs, tell)) {
             say(tell, Event::Folder(e));
         }
         if !say(tell, Event::Scanning(false)) {
             return;
         }
         let _ = learn.send(Learn::Wake);
+        for p in unmeasured(&lib, thumbs, false).unwrap_or_default() {
+            if !todo.iter().any(|t| t.id == p.id) {
+                todo.push(p);
+            }
+        }
         // The watcher of a folder that went away watches nothing.
         if state == Place::Gone {
             _watcher = None;
@@ -408,29 +448,30 @@ fn look(lib: &mut Library, thumbs: &Path, tell: &async_channel::Sender<Event>) -
     Ok(())
 }
 
-/// How blurry photos are. This needs a larger copy than the other looks: the
-/// one that the window shows, too.
-fn blur(lib: &mut Library, thumbs: &Path, tell: &async_channel::Sender<Event>) -> Result<(), String> {
-    let doubles = doubles(lib).map_err(|e| e.to_string())?;
-    let photos = lib.photos().map_err(|e| e.to_string())?;
-    let new: Vec<_> = photos.into_iter().filter(|p| p.blur.is_none() && p.file.length.is_none() && !doubles.contains(&p.file.path)).collect();
-    for some in new.chunks(50) {
-        let mut done = Vec::new();
-        for p in some {
-            // One at a time, and nobody waits for it.
-            gentle::wait();
-            let small = yaad_thumb::cached(thumbs, Path::new(&p.file.path), p.file.modified, SIZE, crate::photo::make);
-            // It is tried again next time, if the file can't be read.
-            if let Some(img) = small.ok().and_then(|s| yaad_thumb::make(&s, SIZE).ok()) {
-                done.push((p.id, yaad_tidy::blur(&img, img.width() as usize).unwrap_or(-1.0)));
-            }
-        }
-        lib.set_blur(&done).map_err(|e| e.to_string())?;
+/// The photos of which nobody knows yet how blurry they are. This needs a
+/// larger copy than the other looks, which is much work for a large library.
+/// Until somebody opens Clean Up, `all` is false: then it's only those that
+/// have such a copy already. The newest are at the end, and measured first.
+fn unmeasured(lib: &Library, thumbs: &Path, all: bool) -> Result<Vec<yaad_library::Photo>, yaad_library::Error> {
+    let doubles = doubles(lib)?;
+    let new = lib.photos()?.into_iter().filter(|p| p.blur.is_none() && p.file.length.is_none() && !doubles.contains(&p.file.path)).rev();
+    Ok(new.filter(|p| all || yaad_thumb::place(thumbs, Path::new(&p.file.path), p.file.modified, SIZE).exists()).collect())
+}
+
+/// Measures these. No copies are kept for it.
+fn blur(lib: &mut Library, thumbs: &Path, some: &[yaad_library::Photo]) {
+    let one = |p: &yaad_library::Photo| {
+        gentle::wait();
+        let path = Path::new(&p.file.path);
+        let copy = yaad_thumb::place(thumbs, path, p.file.modified, SIZE);
+        let img = if copy.exists() { yaad_thumb::make(&copy, SIZE) } else { crate::photo::make(path, SIZE) }.ok()?;
+        Some((p.id, yaad_tidy::blur(&img, img.width() as usize).unwrap_or(-1.0)))
+    };
+    // One at a time: a large RAW file takes much memory, and nobody waits.
+    let done: Vec<_> = some.iter().filter_map(one).collect();
+    if let Err(e) = lib.set_blur(&done) {
+        eprintln!("yaad: {e}");
     }
-    if !new.is_empty() {
-        say(tell, Event::Changed);
-    }
-    Ok(())
 }
 
 // ------------------------------------------------------------ the models
