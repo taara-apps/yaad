@@ -515,8 +515,8 @@ fn dated(p: &Photo) -> bool {
 /// One item for each shot. A RAW hides behind the picture that was made of
 /// it, unless only one of them is in Trash.
 fn one_each(mut items: Vec<std::rc::Rc<Item>>) -> Vec<std::rc::Rc<Item>> {
-    let paths: Vec<&str> = items.iter().map(|i| i.key.0.as_str()).collect();
-    let shots = yaad_scan::shots(&paths);
+    let files: Vec<_> = items.iter().map(|i| (i.key.0.as_str(), i.photo.file.length)).collect();
+    let shots = yaad_scan::shots(&files);
     let mut hidden = HashSet::new();
     for shot in shots {
         for bin in [false, true] {

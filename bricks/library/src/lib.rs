@@ -22,6 +22,8 @@ pub struct New {
     pub place: Option<(f64, f64)>,
     pub camera: String,
     pub exposure: String,
+    /// Seconds, for a video.
+    pub length: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,7 +66,7 @@ pub struct Library {
 }
 
 /// Each step brings the file from the version before it to the next.
-const STEPS: [&str; 3] = ["
+const STEPS: [&str; 4] = ["
 CREATE TABLE photos (
   id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, size INTEGER NOT NULL,
   modified INTEGER NOT NULL, taken TEXT NOT NULL, width INTEGER NOT NULL,
@@ -112,6 +114,8 @@ CREATE INDEX meanings_photo ON meanings (photo);
 CREATE TABLE phrases (
   words TEXT NOT NULL, source TEXT NOT NULL, numbers BLOB NOT NULL,
   PRIMARY KEY (source, words)) WITHOUT ROWID;
+", "
+ALTER TABLE photos ADD COLUMN length REAL;
 "];
 
 /// A face in a photo.
@@ -195,6 +199,14 @@ impl Library {
             .collect()
     }
 
+    /// The files that are there, and how long the videos are.
+    pub fn lengths(&self) -> Result<Vec<(String, Option<f64>)>> {
+        self.db
+            .prepare("SELECT path, length FROM photos WHERE NOT missing ORDER BY id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    }
+
     /// Add photos, or bring changed ones up to date. A changed picture has to
     /// be looked at again; favourites and albums stay.
     pub fn put(&mut self, photos: &[New]) -> Result<()> {
@@ -212,13 +224,13 @@ impl Library {
                 tx.execute("UPDATE photos SET hash = NULL WHERE id = ?", [id])?;
             }
             tx.execute(
-                "INSERT INTO photos (path, size, modified, taken, width, height, lat, lon, camera, exposure, added)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, CAST(strftime('%s', 'now') AS INTEGER))
+                "INSERT INTO photos (path, size, modified, taken, width, height, lat, lon, camera, exposure, length, added)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, CAST(strftime('%s', 'now') AS INTEGER))
                  ON CONFLICT (path) DO UPDATE SET size = ?2, modified = ?3, taken = ?4, width = ?5,
-                 height = ?6, lat = ?7, lon = ?8, camera = ?9, exposure = ?10, missing = 0",
+                 height = ?6, lat = ?7, lon = ?8, camera = ?9, exposure = ?10, length = ?11, missing = 0",
                 params![
                     p.path, p.size as i64, p.modified, p.taken, p.width, p.height,
-                    p.place.map(|x| x.0), p.place.map(|x| x.1), p.camera, p.exposure
+                    p.place.map(|x| x.0), p.place.map(|x| x.1), p.camera, p.exposure, p.length
                 ],
             )?;
         }
@@ -272,7 +284,7 @@ impl Library {
         self.db
             .prepare(
                 "SELECT id, path, size, modified, taken, width, height, lat, lon, camera, exposure,
-                 favourite, trashed, hash, sharpness, added FROM photos WHERE NOT missing
+                 favourite, trashed, hash, sharpness, added, length FROM photos WHERE NOT missing
                  ORDER BY taken DESC, id DESC",
             )?
             .query_map([], |r| {
@@ -290,6 +302,7 @@ impl Library {
                         place: lat.zip(lon),
                         camera: r.get(9)?,
                         exposure: r.get(10)?,
+                        length: r.get(16)?,
                     },
                     added: r.get(15)?,
                     favourite: r.get(11)?,

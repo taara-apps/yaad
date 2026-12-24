@@ -5,7 +5,7 @@ command-line tool put them together.
 
 | Brick | Job | Works alone |
 | --- | --- | --- |
-| `scan` | Finds photos; reads date, place, camera | `yaad-brick scan ~/Pictures` |
+| `scan` | Finds photos and videos; reads date, place, camera, length | `yaad-brick scan ~/Pictures` |
 | `thumb` | Small upright copies, and their cache | `yaad-brick thumb a.jpg 512 small.jpg` |
 | `library` | Remembers photos, favourites, albums, Trash, people, what was learned | SQLite file |
 | `query` | Understands a search | `yaad-brick query beach in summer` |

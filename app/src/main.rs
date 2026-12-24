@@ -30,7 +30,7 @@ pub const APP_ID: &str = "io.github.taara_apps.Yaad";
 
 fn main() -> glib::ExitCode {
     gentle::start();
-    if let Some(done) = photo::only_develop() {
+    if let Some(done) = photo::only_one() {
         return if done { glib::ExitCode::SUCCESS } else { glib::ExitCode::FAILURE };
     }
     glib::set_application_name("Yaad");

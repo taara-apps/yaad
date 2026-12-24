@@ -23,6 +23,7 @@ serde_json = "1"
 yaad-choose = { path = "../bricks/choose" }
 yaad-faces = { path = "../bricks/faces" }
 yaad-fetch = { path = "../bricks/fetch" }
+yaad-film = { path = "../bricks/film" }
 yaad-library = { path = "../bricks/library" }
 yaad-meaning = { path = "../bricks/meaning" }
 yaad-models = { path = "../bricks/models" }

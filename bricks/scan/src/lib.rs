@@ -1,6 +1,7 @@
 //! Finds photos in folders and reads what the files say about themselves:
 //! size, date, place and camera. It changes nothing and remembers nothing.
 
+pub mod film;
 pub mod raw;
 
 use std::collections::HashMap;
@@ -37,6 +38,8 @@ pub struct Found {
     pub camera: String,
     /// `f/2.8, 1/60 s, ISO 200`
     pub exposure: String,
+    /// Seconds, for a video.
+    pub length: Option<f64>,
 }
 
 pub fn is_photo(path: &Path) -> bool {
@@ -44,30 +47,39 @@ pub fn is_photo(path: &Path) -> bool {
         .and_then(|e| e.to_str())
         .is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
         || raw::is(path)
+        || film::is(path)
 }
 
 /// A camera can write a RAW and a JPEG of one shot, and people save a PNG
-/// next to it: the same name in the same folder. For each shot with a RAW and
-/// something else, where its files are in the list, the best to show first.
-pub fn shots(paths: &[&str]) -> Vec<Vec<usize>> {
+/// next to it: the same name in the same folder. A Live Photo has a short video.
+/// For each shot with a RAW or such a video and something else, where its
+/// files are in the list, the best to show first. With each file goes its
+/// length, if it's a video.
+pub fn shots(files: &[(&str, Option<f64>)]) -> Vec<Vec<usize>> {
     let name = |p: &str| {
         let p = Path::new(p);
         Some((p.parent()?.to_owned(), p.file_stem()?.to_string_lossy().to_lowercase()))
     };
+    let short = |long: Option<f64>| long.is_some_and(|l| l <= film::LIVE);
     let mut all: HashMap<_, Vec<(usize, usize)>> =
-        paths.iter().filter(|p| raw::is(Path::new(p))).filter_map(|p| Some((name(p)?, Vec::new()))).collect();
+        files.iter().filter(|(p, long)| short(*long) || raw::is(Path::new(p))).filter_map(|f| Some((name(f.0)?, Vec::new()))).collect();
     if all.is_empty() {
         return Vec::new();
     }
-    for (i, p) in paths.iter().enumerate() {
+    for (i, (p, long)) in files.iter().enumerate() {
+        if long.is_some() && !short(*long) {
+            continue;
+        }
         let Some(files) = name(p).and_then(|n| all.get_mut(&n)) else { continue };
         let kind = Path::new(p).extension().unwrap_or_default().to_string_lossy().to_lowercase();
         let first = ["jpg", "jpeg", "heic", "heif", "hif", "avif", "png"].iter().position(|k| *k == kind);
-        files.push((if raw::is(Path::new(p)) { 9 } else { first.unwrap_or(8) }, i));
+        let place = if long.is_some() { 10 } else if raw::is(Path::new(p)) { 9 } else { first.unwrap_or(8) };
+        files.push((place, i));
     }
     let mut shots: Vec<Vec<usize>> = all
         .into_values()
-        .filter(|files| files.len() > 1)
+        // Two videos with one name are two videos.
+        .filter(|files| files.len() > 1 && files.iter().any(|f| f.0 < 10))
         .map(|mut files| {
             files.sort_unstable();
             files.into_iter().map(|f| f.1).collect()
@@ -138,6 +150,9 @@ pub fn read(path: &Path) -> Result<Found, String> {
 }
 
 fn read_it(path: &Path) -> Result<Found, String> {
+    if film::is(path) {
+        return film::read(path);
+    }
     let (size, modified) = stamp(path)?;
     let (mut width, mut height, upright, said);
     if raw::is(path) {
@@ -171,6 +186,7 @@ fn read_it(path: &Path) -> Result<Found, String> {
         place: place(&said),
         camera: camera(&said),
         exposure: exposure(&said),
+        length: None,
     })
 }
 
@@ -283,12 +299,14 @@ fn place(x: &Said) -> Option<(f64, f64)> {
 }
 
 fn camera(x: &Said) -> String {
-    let make = text(x, Tag::Make).unwrap_or_default();
-    let model = text(x, Tag::Model).unwrap_or_default();
+    one_name(&text(x, Tag::Make).unwrap_or_default(), &text(x, Tag::Model).unwrap_or_default())
+}
+
+fn one_name(make: &str, model: &str) -> String {
     // "Canon" + "Canon EOS R8" is one Canon too many.
     let brand = make.split_whitespace().next().unwrap_or_default();
     if model.to_lowercase().starts_with(&brand.to_lowercase()) {
-        model
+        model.to_owned()
     } else {
         format!("{make} {model}").trim().to_owned()
     }
@@ -347,8 +365,18 @@ mod tests {
     #[test]
     fn puts_the_files_of_a_shot_together() {
         let paths = ["/a/1.NEF", "/a/1.png", "/a/1.jpg", "/b/1.jpg", "/a/2.jpg", "/a/2.png", "/a/3.dng", "/b/IMG_4.CR3", "/b/img_4.HEIC"];
-        assert_eq!(shots(&paths), [vec![2, 1, 0], vec![8, 7]]);
-        assert!(shots(&paths[1..7]).is_empty(), "without a RAW, names mean nothing");
+        let files = paths.map(|p| (p, None));
+        assert_eq!(shots(&files), [vec![2, 1, 0], vec![8, 7]]);
+        assert!(shots(&files[1..7]).is_empty(), "without a RAW, names mean nothing");
+    }
+
+    #[test]
+    fn a_live_photo_has_its_video() {
+        let files = [
+            ("/a/IMG_1.MOV", Some(2.8)), ("/a/IMG_1.HEIC", None), ("/a/IMG_2.JPG", None), ("/a/IMG_2.MOV", Some(30.0)),
+            ("/a/c.mov", Some(2.0)), ("/a/c.mp4", Some(2.0)),
+        ];
+        assert_eq!(shots(&files), [vec![1, 0]]);
     }
 
     #[test]

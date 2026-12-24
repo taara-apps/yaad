@@ -3931,6 +3931,7 @@ dependencies = [
  "yaad-choose",
  "yaad-faces",
  "yaad-fetch",
+ "yaad-film",
  "yaad-layout",
  "yaad-library",
  "yaad-meaning",

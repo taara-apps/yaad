@@ -74,10 +74,11 @@ impl Work {
         let stop = Arc::new(AtomicBool::new(false));
         {
             let (db, tell, touch, learn) = (db.clone(), tell.clone(), files.clone(), learn.clone());
+            let thumbs = cache.join("thumbs");
             std::thread::spawn(move || {
                 gentle::background();
                 match Library::open(&db).and_then(|l| l.in_a_hurry().map(|()| l)) {
-                    Ok(lib) => keep_up(lib, &orders, touch, &learn, &tell),
+                    Ok(lib) => keep_up(lib, &thumbs, &orders, touch, &learn, &tell),
                     Err(e) => drop(say(&tell, Event::Folder(e.to_string()))),
                 }
             });
@@ -146,6 +147,7 @@ fn say(tell: &async_channel::Sender<Event>, e: Event) -> bool {
 
 fn keep_up(
     mut lib: Library,
+    thumbs: &Path,
     orders: &Receiver<Files>,
     touch: Sender<Files>,
     learn: &Sender<Learn>,
@@ -193,7 +195,7 @@ fn keep_up(
         }
         state = place(&folder);
         say(tell, Event::Scanning(true));
-        if let Err(e) = scan(&mut lib, &folder, tell).and_then(|()| look(&mut lib, tell)) {
+        if let Err(e) = scan(&mut lib, &folder, tell).and_then(|()| look(&mut lib, thumbs, tell)) {
             say(tell, Event::Folder(e));
         }
         if !say(tell, Event::Scanning(false)) {
@@ -287,7 +289,7 @@ fn scan(lib: &mut Library, folder: &Path, tell: &async_channel::Sender<Event>) -
         if before.is_some() && before == yaad_scan::stamp(&path).ok() {
             continue;
         }
-        match yaad_scan::read(&path) {
+        match crate::photo::read(&path) {
             Ok(f) => fresh.push(New {
                 path: name.to_owned(),
                 size: f.size,
@@ -298,6 +300,7 @@ fn scan(lib: &mut Library, folder: &Path, tell: &async_channel::Sender<Event>) -
                 place: f.place,
                 camera: f.camera,
                 exposure: f.exposure,
+                length: f.length,
             }),
             Err(e) => eprintln!("yaad: {name}: {e}"),
         }
@@ -326,13 +329,13 @@ fn scan(lib: &mut Library, folder: &Path, tell: &async_channel::Sender<Event>) -
 
 /// The other files of a shot: the first says enough about it.
 fn doubles(lib: &Library) -> Result<HashSet<String>, yaad_library::Error> {
-    let known = lib.known()?;
-    let paths: Vec<&str> = known.keys().map(String::as_str).collect();
-    Ok(yaad_scan::shots(&paths).into_iter().flat_map(|s| s.into_iter().skip(1)).map(|i| paths[i].to_owned()).collect())
+    let known = lib.lengths()?;
+    let files: Vec<_> = known.iter().map(|k| (k.0.as_str(), k.1)).collect();
+    Ok(yaad_scan::shots(&files).into_iter().flat_map(|s| s.into_iter().skip(1)).map(|i| known[i].0.clone()).collect())
 }
 
 /// Colours, sharpness and likeness, for photos that don't have them.
-fn look(lib: &mut Library, tell: &async_channel::Sender<Event>) -> Result<(), String> {
+fn look(lib: &mut Library, thumbs: &Path, tell: &async_channel::Sender<Event>) -> Result<(), String> {
     let doubles = doubles(lib).map_err(|e| e.to_string())?;
     let new: Vec<_> = lib
         .photos()
@@ -356,7 +359,12 @@ fn look(lib: &mut Library, tell: &async_channel::Sender<Event>) -> Result<(), St
                     // The camera's own small copy is enough for this, and saves
                     // the work of decoding millions of pixels.
                     // A file that can't be decoded is tried again next time.
-                    let Some(img) = crate::photo::first(path).or_else(|| crate::photo::make(path, side * 2).ok()) else { continue };
+                    let small = || match p.file.length {
+                        // The window needs that one, too, and it's more work.
+                        Some(_) => yaad_thumb::make(&yaad_thumb::cached(thumbs, path, p.file.modified, SIZE, crate::photo::make)?, SIZE),
+                        None => crate::photo::make(path, side * 2),
+                    };
+                    let Some(img) = crate::photo::first(path).or_else(|| small().ok()) else { continue };
                     let look = yaad_tidy::look(&yaad_thumb::sample(&img, side, side));
                     if look.is_some_and(|l| send.send((p.id, l)).is_err()) {
                         return;
