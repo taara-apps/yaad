@@ -33,6 +33,9 @@ when you empty it, the file moves to the computer's own Trash.
   you ask for it. Photos and searches stay on your computer. It understands English best
 - A photo view with zoom and the camera's details
 - Videos, in the timeline and on a page of their own. A Live Photo is one photo, and you can play it
+- Places: a map with your photos, and what each place is called, without the internet. If you turn it
+  on, the map also has streets, from OpenStreetMap
+- You can correct the date and the place of a photo. Yaad remembers it, and the file stays as it is
 - A check for new versions, when you ask or once a day. It is off until you turn it on
 - Light and dark styles, and layouts for phones and tablets
 - People: Yaad groups the faces in your photos, and you give the names. It needs a download of 39 MB,
@@ -46,9 +49,8 @@ photo, and you can look at each of them.
 
 ## What's missing
 
-HDR photos, trimming a video, pets, places on a map, memories, clean-up,
-import, sharing, the editor and the locked album. Yaad tells you about a new version, but doesn't
-install it. You can't correct a photo's date or place yet either.
+HDR photos, trimming a video, pets, memories, clean-up, import, sharing, the editor and the
+locked album. Yaad tells you about a new version, but doesn't install it.
 
 If something breaks, please [open an issue](https://github.com/taara-apps/yaad/issues).
 
@@ -77,3 +79,8 @@ each one does. Run `scripts/check.sh` before you send a change.
 
 GPL-3.0-or-later, see [COPYING](COPYING). The Lexend typeface is under the SIL Open Font License
 (`app/data/fonts/LICENSE-Lexend.txt`).
+
+The names of places are from [GeoNames](https://www.geonames.org), under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); we left out small places and parts of
+cities. The outlines on the map are from [Natural Earth](https://www.naturalearthdata.com), in the
+public domain. The street map is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
