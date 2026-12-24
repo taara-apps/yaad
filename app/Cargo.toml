@@ -26,6 +26,7 @@ yaad-edit = { path = "../bricks/edit" }
 yaad-faces = { path = "../bricks/faces" }
 yaad-fetch = { path = "../bricks/fetch" }
 yaad-film = { path = "../bricks/film" }
+yaad-import = { path = "../bricks/import" }
 yaad-library = { path = "../bricks/library" }
 yaad-meaning = { path = "../bricks/meaning" }
 yaad-memory = { path = "../bricks/memory" }

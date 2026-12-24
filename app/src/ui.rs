@@ -53,7 +53,9 @@ type Place = (String, &'static str, Page, usize);
 
 pub struct Ui {
     pub window: adw::ApplicationWindow,
-    toasts: adw::ToastOverlay,
+    pub toasts: adw::ToastOverlay,
+    /// Photos are being copied into the library.
+    pub importing: Cell<bool>,
     /// The last message with an Undo.
     undo: glib::WeakRef<adw::Toast>,
     split: adw::OverlaySplitView,
@@ -149,6 +151,7 @@ impl Ui {
         let db = data.join("library.db");
         let lib = Library::open(&db).map_err(|e| e.to_string())?;
         let settings = Settings::load();
+        crate::share::tidy();
         crate::look::style(&settings.style);
         let cache = glib::user_cache_dir().join("yaad");
         let thumbs = Thumbs::new(cache.join("thumbs"));
@@ -207,6 +210,7 @@ impl Ui {
         ends.append(&icon("system-search-symbolic", "Search (Ctrl+F)", "win.search"));
         let menu = gio::Menu::new();
         let main = gio::Menu::new();
+        main.append(Some("Import Photos…"), Some("win.import"));
         main.append(Some("New Album…"), Some("win.new-album"));
         menu.append_section(None, &main);
         let more = gio::Menu::new();
@@ -316,6 +320,7 @@ impl Ui {
         alpha.set_valign(gtk::Align::Center);
         alpha.set_tooltip_text(Some("An early version: parts are missing, and there are bugs"));
         side_bar.pack_start(&alpha);
+        side_bar.pack_end(&icon("yaad-add-symbolic", "Import Photos… (Ctrl+I)", "win.import"));
         side.append(&side_bar);
         let nav_scroll = scroller(&nav);
         nav_scroll.set_vexpand(true);
@@ -392,6 +397,7 @@ impl Ui {
             looks: RefCell::default(),
             fetch: Default::default(),
             fetching: RefCell::default(),
+            importing: Cell::new(false),
             memory: gio::MemoryMonitor::dup_default(),
             power: gio::PowerProfileMonitor::get_default(),
             redraw: false.into(),
@@ -894,6 +900,10 @@ impl Ui {
             }
             Did::Edit(_) => {}
             Did::Answer(ask, said) => crate::people::answer(self, ask, said),
+            Did::Share => {
+                let ids: Vec<i64> = self.shown().iter().map(|i| i.id()).collect();
+                crate::share::ask(self, &ids);
+            }
             Did::EditGroup(name) => crate::dialogs::group_name(self, Some(name)),
         }
     }
@@ -1026,7 +1036,7 @@ impl Ui {
         }
     }
 
-    fn select(self: &Rc<Self>, on: bool) {
+    pub fn select(self: &Rc<Self>, on: bool) {
         if self.picked.borrow().is_some() != on {
             self.picked.replace(on.then(BTreeSet::new));
             self.bar();
@@ -1140,6 +1150,7 @@ impl Ui {
                 ui.show_picked();
             }
         });
+        act("import", &["<Ctrl>i"], crate::import::ask);
         act("new-album", &["<Ctrl>n"], |ui| crate::dialogs::album(ui, None, Vec::new()));
         act("zoom-in", &["<Ctrl>plus", "<Ctrl>equal", "<Ctrl>KP_Add"], |ui| ui.viewer.zoom_by(0.5));
         act("zoom-out", &["<Ctrl>minus", "<Ctrl>KP_Subtract"], |ui| ui.viewer.zoom_by(-0.5));
@@ -2376,7 +2387,8 @@ impl Ui {
             });
             return last(button(make("Delete…", "yaad-trash-symbolic", "danger"), |ui, ids| ui.throw_away(ids)));
         }
-        button(make("Favourite", "yaad-heart-symbolic", "suggested-action"), |ui, ids| {
+        button(make("Share…", "yaad-share-symbolic", "suggested-action"), |ui, ids| crate::share::ask(ui, &ids));
+        button(make("Favourite", "yaad-heart-symbolic", "fill"), |ui, ids| {
             ui.select(false);
             if ui.love(&ids, true) {
                 ui.say(&format!("{} added to Favourites", ui.state.borrow().count(&ids)), None::<fn(&Rc<Ui>)>);
