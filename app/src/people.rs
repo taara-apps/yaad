@@ -10,7 +10,7 @@ use crate::dialogs::{named, row};
 use crate::eyes::{self, JOB, PAIRS};
 use crate::get;
 use crate::grid::{Cover, Goal, Line, words};
-use crate::state::{Page, Person, State, Who, best, photos};
+use crate::state::{Page, Person, State, Who, best, counted};
 use crate::thumbs::{Key, Slot};
 use crate::ui::Ui;
 use crate::wrap::Wrap;
@@ -33,9 +33,9 @@ pub fn key(state: &State, f: &Face) -> Option<Key> {
 /// Everybody with a name, then those who are there more than once.
 pub fn covers(state: &State) -> Vec<Cover> {
     let shown = state.people.iter().filter_map(|p| {
-        let n = state.with(p).len();
-        let face = p.best().filter(|_| n > 1 || !p.name.is_empty())?;
-        Some(Cover { key: key(state, face), title: p.name.clone(), sub: photos(n), goal: Goal::Person(p.who) })
+        let with = state.with(p);
+        let face = p.best().filter(|_| with.len() > 1 || !p.name.is_empty())?;
+        Some(Cover { key: key(state, face), title: p.name.clone(), sub: counted(with.iter().map(|i| &state.items[*i])), goal: Goal::Person(p.who) })
     });
     shown.collect()
 }

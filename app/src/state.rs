@@ -108,6 +108,15 @@ impl Item {
         self.is_raw() || self.others.iter().any(|o| o.is_raw())
     }
 
+    pub fn is_video(&self) -> bool {
+        self.photo.file.length.is_some()
+    }
+
+    /// The video of a Live Photo.
+    pub fn live(&self) -> Option<&Item> {
+        self.others.iter().find(|o| o.is_video()).map(|o| &**o)
+    }
+
     /// `JPEG`, `PNG`, `RAW`
     pub fn kind(&self) -> String {
         if self.is_raw() {
@@ -138,7 +147,12 @@ impl Item {
         let what = if self.caption.is_empty() { &name } else { self.caption.trim_end_matches('.') };
         let loved = if self.photo.favourite { ", favourite" } else { "" };
         let raw = if self.has_raw() { ", RAW" } else { "" };
-        format!("{what}, {}{raw}{loved}", self.date())
+        let moves = match self.photo.file.length {
+            Some(l) => format!(", video, {}", crate::player::clock(l)),
+            None if self.live().is_some() => ", Live Photo".into(),
+            None => String::new(),
+        };
+        format!("{what}, {}{moves}{raw}{loved}", self.date())
     }
 
     fn facts(&self) -> Facts<'_> {
@@ -150,7 +164,13 @@ impl Item {
             places: &self.places,
             things: &self.things,
             colours: &self.colours,
-            types: if self.has_raw() { &["RAW"] } else { &[] },
+            types: match (self.is_video(), self.live().is_some(), self.has_raw()) {
+                (true, ..) => &["Videos"],
+                (_, true, true) => &["Live Photos", "RAW"],
+                (_, true, _) => &["Live Photos"],
+                (_, _, true) => &["RAW"],
+                _ => &[],
+            },
             words: &self.words,
         }
     }
@@ -169,6 +189,7 @@ impl Item {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
     Photos,
+    Videos,
     Search,
     Favourites,
     Things,
@@ -339,7 +360,7 @@ impl State {
             let shots: Vec<_> = self
                 .items
                 .iter()
-                .filter(|i| i.photo.trashed.is_none())
+                .filter(|i| i.photo.trashed.is_none() && !i.is_video())
                 .filter_map(|i| {
                     Some(yaad_tidy::Shot {
                         id: i.id(),
@@ -359,6 +380,11 @@ impl State {
 
     pub fn get(&self, id: i64) -> Option<&std::rc::Rc<Item>> {
         self.at.get(&id).map(|&i| &self.items[i])
+    }
+
+    /// `2 photos, 1 video`
+    pub fn count(&self, ids: &[i64]) -> String {
+        counted(ids.iter().filter_map(|i| self.get(*i)))
     }
 
     pub fn live(&self) -> impl Iterator<Item = &std::rc::Rc<Item>> {
@@ -464,6 +490,7 @@ impl State {
         let pick = |f: &dyn Fn(&Item) -> bool| self.live().filter(|i| f(i)).cloned().collect();
         match page {
             Page::Photos => pick(&|_| true),
+            Page::Videos => pick(&Item::is_video),
             Page::Favourites => pick(&|i| i.photo.favourite),
             Page::Thing(t) => pick(&|i| i.things.iter().any(|x| x.eq_ignore_ascii_case(t))),
             Page::Person(who) => {
@@ -553,6 +580,20 @@ pub fn photos(n: usize) -> String {
     format!("{n} {}", if n == 1 { "photo" } else { "photos" })
 }
 
+/// `12 photos`, `1 video` or `12 photos, 1 video`
+pub fn counted<'a>(all: impl IntoIterator<Item = &'a std::rc::Rc<Item>>) -> String {
+    let (mut stills, mut films) = (0, 0);
+    for i in all {
+        *(if i.is_video() { &mut films } else { &mut stills }) += 1;
+    }
+    let videos = format!("{films} {}", if films == 1 { "video" } else { "videos" });
+    match (stills, films) {
+        (n, 0) => photos(n),
+        (0, _) => videos,
+        (n, _) => format!("{}, {videos}", photos(n)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,5 +659,20 @@ mod tests {
         assert_eq!(ids(&s, "car 2026"), [3, 2, 1], "a year is a fact");
         let album = Album { id: 1, name: String::new(), query: Some("car".into()), group: String::new(), photos: HashSet::new() };
         assert_eq!(s.in_album(&album).iter().map(|i| i.id()).collect::<Vec<_>>(), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn videos_and_live_photos() {
+        let film = |id, path, long| {
+            let mut p = photo(id, path, "", "2026-01-01 10:00:00");
+            p.file.length = Some(long);
+            p
+        };
+        let all = [photo(1, "/p/a.heic", "", "2026-01-01 10:00:00"), film(2, "/p/a.mov", 2.5), film(3, "/p/b.mp4", 90.0)];
+        let items = one_each(all.map(|p| std::rc::Rc::new(Item::new(p, &Default::default(), "/p".as_ref()))).to_vec());
+        assert_eq!(counted(items.iter()), "1 photo, 1 video");
+        let ids = |q: &str| items.iter().filter(|i| i.has(&yaad_query::read(q, &Names::default()))).map(|i| i.id()).collect::<Vec<_>>();
+        assert_eq!((ids("videos"), ids("live photos")), (vec![3], vec![1]));
+        assert!(items.iter().any(|i| i.says().ends_with(", video, 1:30")));
     }
 }

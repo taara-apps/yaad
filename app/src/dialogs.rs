@@ -8,7 +8,7 @@ use gtk::{gio, glib};
 
 use crate::grid::words;
 use crate::settings::Settings;
-use crate::state::{Page, photos};
+use crate::state::{Page, counted};
 use crate::thumbs::Slot;
 use crate::ui::{Room, Ui, card, clear, models_dir};
 use crate::wrap::Wrap;
@@ -205,7 +205,7 @@ pub fn add_to_album(ui: &Rc<Ui>, ids: Vec<i64>) {
     let bar = adw::ToolbarView::builder().content(&scroll).build();
     bar.add_top_bar(&adw::HeaderBar::new());
     bar.add_bottom_bar(&new);
-    let title = if ids.len() == 1 { "Add to Album".to_owned() } else { format!("Add {} to Album", photos(ids.len())) };
+    let title = if ids.len() == 1 { "Add to Album".to_owned() } else { format!("Add {} to Album", ui.state.borrow().count(&ids)) };
     let d = adw::Dialog::builder().title(title).content_width(440).content_height(480).child(&bar).build();
     let (me, i) = (ui.clone(), ids.clone());
     new.connect_clicked(glib::clone!(#[weak] d, move |_| {
@@ -240,14 +240,14 @@ pub fn add_to_album(ui: &Rc<Ui>, ids: Vec<i64>) {
             b.append(&o);
             let t = gtk::Box::builder().orientation(vertical).hexpand(true).valign(gtk::Align::Center).build();
             t.append(&words(&a.name, "body"));
-            let n = photos(inside.len());
+            let n = counted(inside.iter());
             t.append(&words(&if a.group.is_empty() { n } else { format!("{}, {n}", a.group) }, "sub"));
             b.append(&t);
             if ids.iter().all(|i| a.photos.contains(i)) {
                 b.append(&gtk::Image::from_icon_name("yaad-check-symbolic"));
             }
             let row = gtk::ListBoxRow::builder().child(&b).build();
-            named(&row, &format!("{}, {}", a.name, photos(inside.len())));
+            named(&row, &format!("{}, {}", a.name, counted(inside.iter())));
             list.append(&row);
         }
         let to: Vec<i64> = hits.iter().map(|a| a.id).collect();
@@ -359,6 +359,7 @@ const NEWS: &str = "<p>The first version. It has:</p>\
     <li>Albums, album groups, and smart albums that fill themselves</li>\
     <li>Search by date, season, colour, folder or name</li>\
     <li>JPEG, HEIC, AVIF and camera RAW, with a RAW and its JPEG as one photo</li>\
+    <li>Videos and Live Photos</li>\
     <li>People: the faces in your photos in groups, once you download what finds them</li>\
     <li>Search in your own words, such as “dog in the snow”, with a download too</li>\
     <li>Models that you add yourself, for tags, captions and text</li>\
@@ -743,8 +744,8 @@ fn fill_general(ui: &Rc<Ui>, page: &gtk::Box) {
             let (me2, l) = (me.clone(), l.clone());
             choose_folder(&me, move |_| folder_row(&me2, &l));
         });
-        let n = ui.state.borrow().live().count();
-        list.prepend(&row(&name, &photos(n), Some(change.upcast_ref())));
+        let n = counted(ui.state.borrow().live());
+        list.prepend(&row(&name, &n, Some(change.upcast_ref())));
     }
     let me = ui.clone();
     let s = switch("Watch for New Photos", watch, move |on| {

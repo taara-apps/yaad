@@ -13,7 +13,7 @@ use yaad_library::Library;
 use crate::grid::{Cover, Did, Goal, Grid, Line, Tile, words};
 use crate::sense::Sense;
 use crate::settings::Settings;
-use crate::state::{Group, Item, MONTHS, Page, Read, State, Who, photos};
+use crate::state::{Group, Item, MONTHS, Page, Read, State, Who, counted, photos};
 use crate::thumbs::Thumbs;
 use crate::viewer::Viewer;
 use crate::work::{Event, Limits, Work};
@@ -681,7 +681,7 @@ impl Ui {
         let now = glib::DateTime::now_utc().map_or(0, |t| t.to_unix());
         if self.set_trashed(&ids, Some(now)) {
             self.say(
-                &format!("{} moved to Trash", photos(ids.len())),
+                &format!("{} moved to Trash", self.state.borrow().count(&ids)),
                 Some(move |ui: &Rc<Ui>| {
                     ui.set_trashed(&ids, None);
                 }),
@@ -697,7 +697,7 @@ impl Ui {
         };
         if !ids.is_empty() && self.set_trashed(&ids, None) {
             self.say(
-                &format!("{} restored", photos(ids.len())),
+                &format!("{} restored", self.state.borrow().count(&ids)),
                 Some(move |ui: &Rc<Ui>| {
                     for (id, when) in &was {
                         ui.set_trashed(&[*id], *when);
@@ -713,7 +713,7 @@ impl Ui {
             return;
         }
         let ask = adw::AlertDialog::builder()
-            .heading(format!("Delete {}?", photos(ids.len())))
+            .heading(format!("Delete {}?", self.state.borrow().count(&ids)))
             .body("The files go to the computer’s own Trash. You can still get them back from there.")
             .build();
         ask.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
@@ -738,8 +738,8 @@ impl Ui {
         }
         let me = self.clone();
         glib::spawn_future_local(async move {
-            let (mut done, mut kept) = (Vec::new(), 0);
-            let all = gone.len();
+            let (mut done, mut kept) = (Vec::new(), Vec::new());
+            let all = counted(&gone);
             for item in gone {
                 let mut whole = true;
                 for i in std::iter::once(&item).chain(&item.others) {
@@ -752,21 +752,23 @@ impl Ui {
                         }
                     }
                 }
-                kept += usize::from(!whole);
+                if !whole {
+                    kept.push(item);
+                }
             }
             let saved = {
                 let (ids, paths): (Vec<i64>, Vec<String>) = done.into_iter().unzip();
                 let mut lib = me.lib.borrow_mut();
-                lib.set_trashed(&ids, None).and_then(|()| lib.gone(&paths)).map(|()| all - kept)
+                lib.set_trashed(&ids, None).and_then(|()| lib.gone(&paths))
             };
             me.reload();
             match saved {
                 Err(e) => me.say(&format!("That couldn't be saved: {e}"), None::<fn(&Rc<Ui>)>),
-                Ok(_) if kept > 0 && tell => {
-                    me.say(&format!("{} couldn’t be moved to the computer’s Trash", photos(kept)), None::<fn(&Rc<Ui>)>);
+                Ok(()) if !kept.is_empty() && tell => {
+                    me.say(&format!("{} couldn’t be moved to the computer’s Trash", counted(&kept)), None::<fn(&Rc<Ui>)>);
                 }
-                Ok(n) if tell => me.say(&format!("{} deleted", photos(n)), None::<fn(&Rc<Ui>)>),
-                Ok(_) => {}
+                Ok(()) if tell => me.say(&format!("{all} deleted"), None::<fn(&Rc<Ui>)>),
+                Ok(()) => {}
             }
         });
     }
@@ -900,12 +902,12 @@ impl Ui {
             (a.name.clone(), ids)
         };
         self.select(false);
-        let n = ids.len();
+        let n = self.state.borrow().count(&ids);
         let ids = self.state.borrow().whole(&ids);
         if self.change(|l| l.album_put(album, &ids, inside)) {
             let how = if inside { "added to" } else { "removed from" };
             self.say(
-                &format!("{} {how} {name}", photos(n)),
+                &format!("{n} {how} {name}"),
                 Some(move |ui: &Rc<Ui>| {
                     ui.change(|l| l.album_put(album, &ids, !inside));
                 }),
@@ -1253,7 +1255,7 @@ impl Ui {
         let page = self.page.borrow();
         let grid = match *page {
             Page::Photos => self.group.get() == Group::All,
-            Page::Search | Page::Favourites | Page::Trash | Page::Album(_) | Page::Thing(_) | Page::Person(_) | Page::Folder(_) => true,
+            Page::Search | Page::Videos | Page::Favourites | Page::Trash | Page::Album(_) | Page::Thing(_) | Page::Person(_) | Page::Folder(_) => true,
             _ => false,
         };
         grid && !self.shown().is_empty()
@@ -1402,16 +1404,18 @@ impl Ui {
     }
 
     fn titles(&self, page: &Page) -> (String, String) {
-        let n = || photos(self.shown().len());
+        let n = || counted(self.shown().iter());
         let state = self.state.borrow();
         match page {
             Page::Photos => ("Photos".into(), n()),
             Page::Search => ("Search".into(), if self.entry.text().is_empty() { String::new() } else { n() }),
+            Page::Videos if self.shown().is_empty() => ("Videos".into(), "0 videos".into()),
+            Page::Videos => ("Videos".into(), n()),
             Page::Favourites => ("Favourites".into(), n()),
             Page::Things => ("Things and Text".into(), String::new()),
             Page::Folder(at) => {
-                let below = state.below(at).iter().map(|b| b.1.len()).sum::<usize>();
-                (at.last().map_or("Folders", |f| f).to_owned(), photos(below + self.shown().len()))
+                let below = state.below(at);
+                (at.last().map_or("Folders", |f| f).to_owned(), counted(below.iter().flat_map(|b| &b.1).chain(self.shown().iter())))
             }
             Page::Albums => {
                 let n = state.albums.len();
@@ -1439,11 +1443,13 @@ impl Ui {
     fn places(&self) -> Vec<(&'static str, Vec<Place>)> {
         let s = self.state.borrow();
         let live = s.live().count();
+        let videos = s.live().filter(|i| i.is_video()).count();
         let loved = s.live().filter(|i| i.photo.favourite).count();
         let mut all = vec![(
             "Library",
             vec![
                 ("Photos".to_owned(), "yaad-photos-symbolic", Page::Photos, live),
+                ("Videos".to_owned(), "yaad-video-symbolic", Page::Videos, videos),
                 ("Favourites".to_owned(), "yaad-heart-symbolic", Page::Favourites, loved),
                 ("Folders".to_owned(), "yaad-album-symbolic", Page::Folder(Vec::new()), 0),
             ],
@@ -1852,13 +1858,13 @@ impl Ui {
         match &page {
             Page::Photos if group == Group::Years => {
                 lines.push(Line::Space(24));
-                let covers = by(&shown, |i| i.year).into_iter().map(|(y, l)| cover(&l, y.to_string(), photos(l.len()), Goal::Year(y)));
+                let covers = by(&shown, |i| i.year).into_iter().map(|(y, l)| cover(&l, y.to_string(), counted(l.iter()), Goal::Year(y)));
                 self.covers(&mut lines, covers.collect(), inner, 220, 0.75);
             }
             Page::Photos if group == Group::Months => {
                 lines.push(Line::Space(24));
                 let covers = by(&shown, |i| (i.year, i.month)).into_iter().map(|((y, m), l)| {
-                    cover(&l, format!("{} {y}", MONTHS[m as usize - 1]), photos(l.len()), Goal::Month(y, m))
+                    cover(&l, format!("{} {y}", MONTHS[m as usize - 1]), counted(l.iter()), Goal::Month(y, m))
                 });
                 self.covers(&mut lines, covers.collect(), inner, 220, 0.75);
             }
@@ -1870,7 +1876,7 @@ impl Ui {
                     if front.is_empty() {
                         continue;
                     }
-                    lines.push(Line::Heading { title: format!("Added {}", said_day(day)), sub: photos(l.len()), month: None });
+                    lines.push(Line::Heading { title: format!("Added {}", said_day(day)), sub: counted(l.iter()), month: None });
                     self.wall(&mut lines, &front, inner, &[], None);
                     lines.push(Line::Space(28));
                 }
@@ -1894,7 +1900,7 @@ impl Ui {
                             places.push(p.clone());
                         }
                     }
-                    let sub = if places.is_empty() { photos(l.len()) } else { places.join(", ") };
+                    let sub = if places.is_empty() { counted(l.iter()) } else { places.join(", ") };
                     lines.push(Line::Heading { title: format!("{} {y}", MONTHS[*m as usize - 1]), sub, month: Some((*y, *m)) });
                     self.wall(&mut lines, front, inner, &[], None);
                     lines.push(Line::Space(28));
@@ -1936,7 +1942,7 @@ impl Ui {
                     let covers = things.iter().map(|(t, l)| {
                         let face = l.iter().find(|i| !used.contains(&i.id())).unwrap_or(&l[0]);
                         used.insert(face.id());
-                        cover(std::slice::from_ref(face), (*t).clone(), photos(l.len()), Goal::Thing((*t).clone()))
+                        cover(std::slice::from_ref(face), (*t).clone(), counted(l.iter()), Goal::Thing((*t).clone()))
                     });
                     self.covers(&mut lines, covers.collect(), inner, 140, 1.0);
                 }
@@ -1950,7 +1956,7 @@ impl Ui {
             Page::Folder(at) => {
                 lines.push(Line::Space(16));
                 let below = self.state.borrow().below(at);
-                let covers = below.iter().map(|(f, l)| cover(l, f.clone(), photos(l.len()), Goal::Folder(f.clone())));
+                let covers = below.iter().map(|(f, l)| cover(l, f.clone(), counted(l.iter()), Goal::Folder(f.clone())));
                 self.covers(&mut lines, covers.collect(), inner, 200, 0.75);
                 self.wall(&mut lines, &shown, inner, &[], None);
             }
@@ -1972,7 +1978,7 @@ impl Ui {
                     });
                     let covers = inside.iter().map(|a| {
                         let l = state.in_album(a);
-                        let sub = format!("{}{}", if a.query.is_some() { "Smart, " } else { "" }, photos(l.len()));
+                        let sub = format!("{}{}", if a.query.is_some() { "Smart, " } else { "" }, counted(l.iter()));
                         Cover { key: (!l.is_empty()).then(|| best(&l).key.clone()), title: a.name.clone(), sub, goal: Goal::Album(a.id) }
                     });
                     self.covers(&mut lines, covers.collect(), inner, 200, 0.75);
@@ -1991,7 +1997,7 @@ impl Ui {
                 };
                 let who = if let Page::Person(who) = page { Some(who) } else { None };
                 let face = who.and_then(|w| state.person(w)).and_then(|p| crate::people::key(&state, p.best()?));
-                let mut sub = photos(shown.len());
+                let mut sub = counted(shown.iter());
                 if let Some(q) = album.and_then(|a| a.query.as_ref()) {
                     sub = format!("Finds “{q}” · {sub}");
                 }
@@ -2171,7 +2177,7 @@ impl Ui {
         button(make("Favourite", "yaad-heart-symbolic", "suggested-action"), |ui, ids| {
             ui.select(false);
             if ui.love(&ids, true) {
-                ui.say(&format!("{} added to Favourites", photos(ids.len())), None::<fn(&Rc<Ui>)>);
+                ui.say(&format!("{} added to Favourites", ui.state.borrow().count(&ids)), None::<fn(&Rc<Ui>)>);
             }
         });
         let state = self.state.borrow();
@@ -2220,6 +2226,7 @@ impl Ui {
             Page::Photos if !trouble.is_empty() => ("Photo Folder Not Found", format!("Yaad can’t read {place}."), &[]),
             Page::Photos if self.scanning.get() => ("Finding Your Photos", format!("Yaad is looking in {place}."), &[]),
             Page::Photos => ("No Photos Yet", format!("There are no photos in {place}."), &[]),
+            Page::Videos => ("No Videos Yet", format!("Videos in {place} show here."), &[]),
             Page::Favourites => (
                 "No Favourites Yet",
                 "The photos you like, all in one place.".into(),

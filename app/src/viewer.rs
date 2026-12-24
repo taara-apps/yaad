@@ -7,6 +7,7 @@ use adw::prelude::*;
 use gtk::glib;
 
 use crate::grid::words;
+use crate::player::Player;
 use crate::state::{Item, Page};
 use crate::thumbs::{Fine, Slot, Thumbs, large};
 use crate::ui::{Space, Ui, clear};
@@ -23,6 +24,8 @@ pub struct Viewer {
     slot: Slot,
     sight: gtk::ScrolledWindow,
     percent: gtk::Label,
+    zooms: gtk::Box,
+    player: Rc<Player>,
     zoom: Cell<f64>,
     /// A button for each file of the shot, and which of them is shown.
     kinds: gtk::Box,
@@ -124,6 +127,8 @@ impl Viewer {
             .build();
         crate::dialogs::named(&kinds, "Photo version");
         photo.add_overlay(&kinds);
+        let player = Player::new(&slot.picture);
+        photo.add_overlay(&player.bar);
         let busy = gtk::Spinner::builder().halign(gtk::Align::Center).valign(gtk::Align::Center).css_classes(["busy"]).can_target(false).visible(false).build();
         photo.add_overlay(&busy);
         let film = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).css_classes(["film"]).build();
@@ -153,7 +158,7 @@ impl Viewer {
         root.append(&side);
 
         let me = Rc::new(Viewer {
-            root, side, title, sub, slot, sight, percent,
+            root, side, title, sub, slot, sight, percent, zooms, player,
             zoom: Cell::new(1.0), kinds, kind: Cell::default(), busy, film, film_scroll, panel, panel_scroll, heart, info, delete, restore,
             bin: Cell::default(),
             ready: RefCell::default(),
@@ -184,10 +189,25 @@ impl Viewer {
         on(&me.delete, |v| v.delete());
         on(&me.restore, |v| v.restore());
         on(&me.info, |v| v.details());
+        let weak = Rc::downgrade(&me);
+        me.player.when_over(move |why| {
+            let Some(v) = weak.upgrade() else { return };
+            v.still();
+            if let Some((ui, why)) = v.ui().zip(why) {
+                ui.say(&format!("This video can’t be played. {why}"), None::<fn(&Rc<Ui>)>);
+            }
+        });
         let twice = gtk::GestureClick::new();
         let weak = Rc::downgrade(&me);
+        // Where it's let go: a drag is no click.
+        twice.connect_released(move |_, n, _, _| {
+            if let Some(v) = weak.upgrade().filter(|v| n == 1 && v.player.has_film()) {
+                v.player.flip();
+            }
+        });
+        let weak = Rc::downgrade(&me);
         twice.connect_pressed(move |_, n, x, y| {
-            if let Some(v) = weak.upgrade().filter(|_| n == 2) {
+            if let Some(v) = weak.upgrade().filter(|v| n == 2 && !v.player.has_film()) {
                 // To the photo's own pixels, if it has clearly more than fit.
                 let own = 1.0 / v.whole();
                 v.zoom_at(if v.zoom.get() > 1.0 { 1.0 } else if own > 1.5 { own } else { 2.5 }, Some((x, y)));
@@ -220,7 +240,12 @@ impl Viewer {
             if state.intersects(ModifierType::CONTROL_MASK | ModifierType::ALT_MASK) {
                 return glib::Propagation::Proceed;
             }
+            let film = v.player.has_film();
             match key {
+                // The line has its own use for them.
+                Key::Left | Key::Right if v.player.on_line() => return glib::Propagation::Proceed,
+                Key::space if film && (v.root.is_focus() || v.player.on_line()) => v.player.flip(),
+                Key::m | Key::M if film => v.player.hush(),
                 Key::Escape => v.leave(),
                 Key::Left => v.step(-1),
                 Key::Right => v.step(1),
@@ -284,6 +309,7 @@ impl Viewer {
 
     /// Zoom, and keep this point of the window where it is.
     fn zoom_at(&self, to: f64, point: Option<(f64, f64)>) {
+        let to = if self.player.has_film() { 1.0 } else { to };
         let (w, h) = (f64::from(self.sight.width()), f64::from(self.sight.height()));
         let point = point.unwrap_or((w / 2.0, h / 2.0));
         // 100% is one pixel of the photo on one pixel of the screen.
@@ -337,6 +363,7 @@ impl Viewer {
         self.way.set(0);
         self.ready.borrow_mut().clear();
         self.wait(false);
+        self.player.close();
         self.root.set_visible(false);
         self.slot.picture.set_paintable(gtk::gdk::Paintable::NONE);
     }
@@ -419,6 +446,11 @@ impl Viewer {
         self.now.set(Some(id));
         self.kind.set(0);
         self.fine.set(0);
+        match item.photo.file.length {
+            Some(long) => self.player.open(&item.key.0, long),
+            None => self.player.close(),
+        }
+        self.zooms.set_visible(!item.is_video());
         self.zoom_to(1.0);
         // The small copy is there at once; the large one takes a moment.
         self.thumbs.show(&self.slot, &item.key, (0, 0));
@@ -434,19 +466,46 @@ impl Viewer {
         self.kind.get().checked_sub(1).and_then(|i| item.others.get(i)).unwrap_or(item).clone()
     }
 
-    /// JPEG or RAW: a button for each file.
+    /// The video is over: the photo again.
+    fn still(&self) {
+        let item = self.now.get().and_then(|id| self.ui()?.state.borrow().get(id).cloned());
+        if let Some(item) = item {
+            self.thumbs.show(&self.slot, &item.key, (0, 0));
+            self.fine.set(0);
+            self.load(self.screen());
+        }
+    }
+
+    /// JPEG or RAW: a button for each file. And one that plays a Live Photo.
     fn tabs(self: &Rc<Self>, item: &Rc<Item>) {
         clear(&self.kinds);
         self.kinds.set_visible(!item.others.is_empty());
         if item.others.is_empty() {
             return;
         }
-        let all: Vec<_> = std::iter::once(item).chain(&item.others).collect();
+        if let Some(film) = item.live() {
+            let b = gtk::Box::builder().spacing(6).build();
+            b.append(&gtk::Image::from_icon_name("yaad-live-symbolic"));
+            b.append(&gtk::Label::new(Some("Live")));
+            let b = gtk::Button::builder().child(&b).tooltip_text("Play the Live Photo").focus_on_click(false).css_classes(["flat"]).build();
+            let (me, file) = (Rc::downgrade(self), film.key.0.clone());
+            b.connect_clicked(move |_| {
+                if let Some(me) = me.upgrade() {
+                    me.zoom_to(1.0);
+                    me.player.once(&file);
+                }
+            });
+            self.kinds.append(&b);
+        }
+        let all: Vec<_> = std::iter::once(item).chain(&item.others).enumerate().filter(|(_, f)| !f.is_video()).collect();
+        if all.len() < 2 {
+            return;
+        }
         let mut first: Option<gtk::ToggleButton> = None;
-        for (i, file) in all.iter().enumerate() {
+        for &(i, file) in &all {
             let mut name = file.kind();
             // Two RAW files, from the camera and from a converter.
-            if all.iter().filter(|f| f.kind() == name).count() > 1 {
+            if all.iter().filter(|(_, f)| f.kind() == name).count() > 1 {
                 name = std::path::Path::new(&file.key.0).extension().unwrap_or_default().to_string_lossy().to_uppercase();
             }
             let b = gtk::ToggleButton::builder().label(&name).tooltip_text(format!("Show the {name}")).focus_on_click(false).css_classes(["flat"]).build();
@@ -466,6 +525,7 @@ impl Viewer {
     /// Show another file of the same shot, in the same place.
     fn turn_to(&self, kind: usize) {
         if self.kind.replace(kind) != kind {
+            self.player.close();
             self.fine.set(0);
             self.load(if self.zoom.get() > 1.0 { FINEST } else { self.screen() });
         }
@@ -536,7 +596,10 @@ impl Viewer {
         self.wait(false);
         if let Some(t) = texture {
             self.thumbs.done(&self.slot);
-            self.slot.picture.set_paintable(Some(&t));
+            // It plays already.
+            if !self.player.is_on() {
+                self.slot.picture.set_paintable(Some(&t));
+            }
             if self.zoom.get() <= 1.0 {
                 crate::times::say("open", self.since.get());
                 self.ahead();
@@ -557,6 +620,9 @@ impl Viewer {
         let (Some(ui), Some(id)) = (self.ui(), self.beside(self.way.get())) else { return };
         let Some(item) = ui.state.borrow().get(id).cloned() else { return };
         let f = &item.photo.file;
+        if item.is_video() {
+            return;
+        }
         let want = Fine { key: item.key.clone(), side: self.screen().min(f.width.max(f.height)), develop: false };
         if !self.ready.borrow().iter().any(|r| r.0 == want) {
             self.fetch(want, true);
@@ -627,7 +693,7 @@ impl Viewer {
             b.append(&words(&format!("Caption written by {} on this computer", source.unwrap_or_default()), "sub"));
         }
         if !item.text.is_empty() {
-            let b = section("Text in This Photo");
+            let b = section(if item.is_video() { "Text in This Video" } else { "Text in This Photo" });
             b.add_css_class("read");
             let text = words(&item.text, "body");
             text.set_selectable(true);
@@ -639,7 +705,7 @@ impl Viewer {
             b.append(&copy);
         }
         if !item.things.is_empty() {
-            let b = section("In This Photo");
+            let b = section(if item.is_video() { "In This Video" } else { "In This Photo" });
             let flow = Wrap::new(0);
             for t in &item.things {
                 let tag = gtk::Button::builder().label(t).css_classes(["tag", "flat"]).build();
@@ -705,7 +771,8 @@ impl Viewer {
         if !f.camera.is_empty() || !f.exposure.is_empty() {
             fact(&file, "yaad-camera-symbolic", if f.camera.is_empty() { "Camera" } else { &f.camera }, &f.exposure);
         }
-        let mut about = format!("{} × {}, {}", f.width, f.height, glib::format_size(f.size));
+        let long = f.length.map(|l| format!("Video, {}, ", crate::player::clock(l))).unwrap_or_default();
+        let mut about = format!("{long}{} × {}, {}", f.width, f.height, glib::format_size(f.size));
         for o in &item.others {
             let name = std::path::Path::new(&o.key.0).file_name().unwrap_or_default().to_string_lossy();
             about += &format!(", with {name}, {}", glib::format_size(o.photo.file.size));

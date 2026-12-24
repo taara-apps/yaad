@@ -26,6 +26,8 @@ NAMES = {
     "yaad-general": "gear", "yaad-models": "chip", "yaad-lock": "lock",
     "yaad-online": "wifi", "yaad-web": "globe", "yaad-update": "cdown", "yaad-done": "checkc",
     "yaad-minus": "minus", "yaad-down": "down", "yaad-edit": "pencil",
+    "yaad-video": "video", "yaad-play": "play", "yaad-pause": "pause",
+    "yaad-sound": "sound", "yaad-mute": "mute", "yaad-live": "live",
     # Names GTK and libadwaita ask for themselves.
     "system-search": "search", "edit-find": "search", "window-close": "x",
     "edit-clear": "x", "object-select": "check", "go-previous": "left",
@@ -67,6 +69,8 @@ def main():
     for name, source in NAMES.items():
         strokes = lines(source)
         shape = unary_union([LineString(s).buffer(0.9, quad_segs=6) for s in strokes])
+        if source in ("play", "pause"):  # the design fills them
+            shape = unary_union([shape, *map(Polygon, strokes)])
         write(name, shape)
         if source == "heart":
             write(name + "-full", unary_union([shape, Polygon(strokes[0])]))

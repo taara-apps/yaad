@@ -29,8 +29,8 @@ pub struct Tile {
 impl PartialEq for Tile {
     fn eq(&self, b: &Tile) -> bool {
         let same = |a: &Item, b: &Item| {
-            (a.id(), &a.key, a.photo.favourite, &a.caption, a.has_raw())
-                == (b.id(), &b.key, b.photo.favourite, &b.caption, b.has_raw())
+            (a.id(), &a.key, a.photo.favourite, &a.caption, a.has_raw(), a.live().is_some())
+                == (b.id(), &b.key, b.photo.favourite, &b.caption, b.has_raw(), b.live().is_some())
         };
         (self.x, self.y, self.width, self.height, self.stack) == (b.x, b.y, b.width, b.height, b.stack)
             && self.why == b.why
@@ -599,6 +599,15 @@ impl Grid {
             let b = gtk::Box::builder().spacing(4).css_classes(["badge"]).build();
             b.append(&gtk::Image::from_icon_name("yaad-stack-symbolic"));
             b.append(&gtk::Label::new(Some(&t.stack.to_string())));
+            badge(b.upcast_ref(), gtk::Align::End, gtk::Align::Start);
+        } else if let Some(long) = t.item.photo.file.length {
+            let b = gtk::Box::builder().spacing(4).css_classes(["badge"]).build();
+            b.append(&gtk::Image::from_icon_name("yaad-play-symbolic"));
+            b.append(&gtk::Label::new(Some(&crate::player::clock(long))));
+            badge(b.upcast_ref(), gtk::Align::End, gtk::Align::Start);
+        } else if t.item.live().is_some() {
+            let b = gtk::Box::builder().css_classes(["badge"]).build();
+            b.append(&gtk::Image::from_icon_name("yaad-live-symbolic"));
             badge(b.upcast_ref(), gtk::Align::End, gtk::Align::Start);
         } else if t.item.has_raw() {
             let l = gtk::Label::builder().label("RAW").css_classes(["badge"]).build();

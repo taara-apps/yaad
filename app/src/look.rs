@@ -37,7 +37,8 @@ macro_rules! icons {
         [$((concat!($name, "-symbolic.svg"), include_str!(concat!("../data/icons/", $name, "-symbolic.svg")))),*]
     };
 }
-const ICONS: [(&str, &str); 45] = icons![
+const ICONS: [(&str, &str); 51] = icons![
+    "yaad-video" "yaad-play" "yaad-pause" "yaad-sound" "yaad-mute" "yaad-live"
     "edit-clear" "edit-find" "go-next" "go-previous" "object-select" "open-menu" "system-search"
     "window-close" "yaad-add" "yaad-album" "yaad-back" "yaad-camera" "yaad-check" "yaad-close"
     "yaad-colour" "yaad-copy" "yaad-down" "yaad-edit" "yaad-heart" "yaad-heart-full" "yaad-info" "yaad-library" "yaad-link" "yaad-minus"
