@@ -16,9 +16,11 @@ use serde::Deserialize;
 #[cfg(feature = "onnx")]
 mod onnx;
 #[cfg(feature = "onnx")]
-pub use onnx::Net;
+pub use onnx::{Net, has_runtime};
 mod program;
 mod server;
+#[cfg(feature = "onnx")]
+mod slim;
 
 /// The version of `model.json` and the conversation in docs/models.md.
 pub const PROTOCOL: u64 = 1;

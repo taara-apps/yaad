@@ -63,6 +63,15 @@ impl Net {
         }
     }
 
+    /// For a network that reads words: the numbers of their pieces.
+    pub fn read(&mut self, words: Vec<i64>) -> Result<Vec<(String, Vec<f32>)>, String> {
+        let shape = [1, words.len()];
+        match &mut self.plan {
+            Plan::Runtime(s) => ask_words(s, shape, words).map_err(|e| e.to_string()),
+            Plan::Tract(_) => Err("This needs ONNX Runtime.".into()),
+        }
+    }
+
     /// Every output, with its name.
     pub fn run(&mut self, shape: [usize; 4], numbers: Vec<f32>) -> Result<Vec<(String, Vec<f32>)>, String> {
         match &mut self.plan {
@@ -79,7 +88,14 @@ fn ask_runtime(
     shape: [usize; 4],
     numbers: Vec<f32>,
 ) -> ort::Result<Vec<(String, Vec<f32>)>> {
-    let out = s.run(ort::inputs![ort::value::Tensor::from_array((shape, numbers))?])?;
+    all(&s.run(ort::inputs![ort::value::Tensor::from_array((shape, numbers))?])?)
+}
+
+fn ask_words(s: &mut ort::session::Session, shape: [usize; 2], words: Vec<i64>) -> ort::Result<Vec<(String, Vec<f32>)>> {
+    all(&s.run(ort::inputs![ort::value::Tensor::from_array((shape, words))?])?)
+}
+
+fn all(out: &ort::session::SessionOutputs) -> ort::Result<Vec<(String, Vec<f32>)>> {
     out.iter().map(|(name, v)| Ok((name.to_owned(), v.try_extract_tensor::<f32>()?.1.to_vec()))).collect()
 }
 
@@ -102,6 +118,23 @@ fn ask_tract(
 
 fn runtime_plan(env: &Environment, file: &Path, threads: usize, any: bool) -> Result<ort::session::Session, String> {
     let open = any.then(|| any_size(file)).transpose()?;
+    // Large tables stay on the disk, if this ONNX Runtime can do that.
+    if open.is_none()
+        && let Ok(Some(slim)) = crate::slim::slim(file)
+        && let Some(folder) = file.parent().and_then(Path::to_str)
+    {
+        let make = || {
+            ort::session::Session::builder(env)?
+                .with_intra_threads(threads.max(1))?
+                .with_intra_op_spinning(false)?
+                .with_config_entry("session.model_external_initializers_file_folder_path", folder)?
+                .commit_from_memory(&slim)
+        };
+        match make() {
+            Ok(s) => return Ok(s),
+            Err(e) => eprintln!("yaad: {} is read as a whole: {e}", file.display()),
+        }
+    }
     // Spinning: a thread that waits by running in circles.
     let make = || {
         let mut b = ort::session::Session::builder(env)?.with_intra_threads(threads.max(1))?.with_intra_op_spinning(false)?;
@@ -131,6 +164,11 @@ fn any_size(file: &Path) -> Result<Vec<u8>, String> {
     shapes(&mut g.input, 2);
     shapes(&mut g.output, 0);
     Ok(m.encode_to_vec())
+}
+
+/// Is ONNX Runtime there? Some networks can't do without it.
+pub fn has_runtime() -> bool {
+    runtime().is_some()
 }
 
 /// ONNX Runtime and its file's name, if this computer has it and it's not too
