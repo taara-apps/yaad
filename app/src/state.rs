@@ -24,6 +24,8 @@ pub struct Item {
     pub year: i32,
     pub month: u32,
     pub day: u32,
+    /// Taken south of the equator.
+    south: bool,
     pub people: Vec<String>,
     pub places: Vec<String>,
     pub things: Vec<String>,
@@ -74,6 +76,7 @@ impl Item {
             year,
             month,
             day,
+            south: photo.file.place.is_some_and(|p| p.0 < 0.0),
             people: all("person"),
             places: all("place"),
             things: all("thing"),
@@ -141,6 +144,7 @@ impl Item {
         let facts = Facts {
             year: self.year,
             month: self.month,
+            south: self.south,
             people: &self.people,
             places: &self.places,
             things: &self.things,
@@ -204,7 +208,16 @@ pub struct State {
 
 impl State {
     pub fn new(photos: Vec<Photo>, albums: Vec<Album>, groups: Vec<String>, s: &Settings) -> State {
-        let items = one_each(photos.into_iter().map(|p| std::rc::Rc::new(Item::new(p, &s.jobs, &s.folder))).collect());
+        // A photo that doesn't say where it's from is from where most are.
+        let count = |south: bool| photos.iter().filter_map(|p| p.file.place).filter(|p| (p.0 < 0.0) == south).count();
+        let south = count(true) > count(false);
+        let item = |p: Photo| {
+            let lost = p.file.place.is_none();
+            let mut i = Item::new(p, &s.jobs, &s.folder);
+            i.south |= lost && south;
+            std::rc::Rc::new(i)
+        };
+        let items = one_each(photos.into_iter().map(item).collect());
         let at = items.iter().enumerate().flat_map(|(i, p)| p.ids().map(move |id| (id, i))).collect();
         let unique = |f: fn(&Item) -> &Vec<String>| {
             let mut seen = HashSet::new();

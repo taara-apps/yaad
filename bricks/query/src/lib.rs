@@ -50,6 +50,8 @@ pub struct Names {
 pub struct Facts<'a> {
     pub year: i32,
     pub month: u32,
+    /// Taken south of the equator, where summer is in January.
+    pub south: bool,
     pub people: &'a [String],
     pub places: &'a [String],
     pub things: &'a [String],
@@ -334,7 +336,7 @@ pub fn matches(chip: &Chip, photo: &Facts) -> bool {
         Kind::Colour => has(photo.colours),
         Kind::Time => {
             if let Some(s) = SEASONS.iter().find(|s| s.0 == chip.value) {
-                s.2.contains(&photo.month)
+                s.2.contains(&if photo.south { (photo.month + 5) % 12 + 1 } else { photo.month })
             } else if let Some(m) = MONTHS.iter().position(|m| *m == chip.value) {
                 photo.month as usize == m + 1
             } else {
@@ -397,7 +399,7 @@ mod tests {
     #[test]
     fn a_name_can_hold_a_month_or_a_colour() {
         let none: &[String] = &[];
-        let photo = |month, words| Facts { year: 1963, month, people: none, places: none, things: none, colours: none, types: &[], words };
+        let photo = |month, words| Facts { year: 1963, month, south: false, people: none, places: none, things: none, colours: none, types: &[], words };
         let finds = |q: &str, f: &Facts| read(q, &names()).iter().all(|c| matches(c, f));
         assert!(finds("march on washington", &photo(8, "march-on-washington.jpg")));
         assert!(finds("winter shelves", &photo(7, "Winter_Shelves.jpg")));
@@ -438,6 +440,14 @@ mod tests {
     #[test]
     fn other_scripts_are_words() {
         assert_eq!(say("दिवाली"), [(Kind::Word, "दिवाली".into())]);
+    }
+
+    #[test]
+    fn summer_is_in_january_in_the_south() {
+        let summer = &read("summer", &names())[0];
+        for (month, south, is) in [(7, false, true), (1, true, true), (12, true, true), (7, true, false), (1, false, false)] {
+            assert_eq!(matches(summer, &Facts { month, south, ..Default::default() }), is, "{month} {south}");
+        }
     }
 
     #[test]
