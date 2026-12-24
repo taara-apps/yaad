@@ -1,0 +1,12 @@
+[package]
+name = "yaad-edit"
+description = "Changes a copy of a photo: light, colours, a crop, and marks on top"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+image = { version = "0.25", default-features = false }
+smartcrop2 = "0.4"
+tiny-skia = "0.12"
