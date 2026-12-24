@@ -76,7 +76,7 @@ pub struct Ui {
     above: gtk::Box,
     note: gtk::Box,
     others: gtk::Box,
-    grid: Rc<Grid>,
+    pub grid: Rc<Grid>,
     months: gtk::Box,
     actions: gtk::Box,
     /// The parts of View Options.
@@ -99,6 +99,10 @@ pub struct Ui {
     width: Cell<i32>,
     scanning: Cell<bool>,
     trouble: RefCell<String>,
+    /// Photos left out because of their names.
+    unnamed: Cell<usize>,
+    /// Says what is wrong with the folder.
+    banner: adw::Banner,
     /// What the models are doing, for Preferences.
     pub learning: RefCell<String>,
     pub learned: RefCell<Vec<Listener>>,
@@ -259,7 +263,9 @@ impl Ui {
         with_actions.add_overlay(&actions);
 
         let body = gtk::Box::builder().orientation(vertical).hexpand(true).build();
+        let banner = adw::Banner::builder().button_label("Choose Folder…").build();
         body.append(&header);
+        body.append(&banner);
         body.append(&big_box);
         body.append(&find);
         let above = gtk::Box::builder().orientation(vertical).build();
@@ -330,6 +336,8 @@ impl Ui {
             width: 0.into(),
             scanning: false.into(),
             trouble: RefCell::default(),
+            unnamed: Cell::default(),
+            banner,
             learning: RefCell::default(),
             learned: RefCell::default(),
             memory: gio::MemoryMonitor::dup_default(),
@@ -395,6 +403,12 @@ impl Ui {
             }
         });
 
+        let me = Rc::downgrade(&ui);
+        ui.banner.connect_button_clicked(move |_| {
+            if let Some(me) = me.upgrade() {
+                crate::dialogs::choose_folder(&me, |_| {});
+            }
+        });
         ui.reload();
         ui.send_folder();
         ui.send_models();
@@ -422,7 +436,10 @@ impl Ui {
             Event::Changed => self.reload(),
             Event::Scanning(on) => {
                 self.scanning.set(on);
-                if !on {
+                if on {
+                    self.trouble.borrow_mut().clear();
+                } else {
+                    self.grid.again();
                     crate::gentle::give_back();
                 }
                 self.later();
@@ -431,6 +448,11 @@ impl Ui {
                 eprintln!("yaad: {e}");
                 self.trouble.replace(e);
                 self.later();
+            }
+            Event::Unnamed(n) => {
+                if self.unnamed.replace(n) != n && n > 0 {
+                    self.say(&format!("{} left out: the file name can’t be read", photos(n)), None::<fn(&Rc<Ui>)>);
+                }
             }
             Event::Learning { model, left } => {
                 self.learns(if left > 0 { format!("{model}: {} to go", photos(left)) } else { String::new() });
@@ -450,6 +472,7 @@ impl Ui {
 
     /// Read the library again and show it.
     pub fn reload(self: &Rc<Self>) {
+        let start = std::time::Instant::now();
         let read = {
             let lib = self.lib.borrow();
             lib.photos().and_then(|p| Ok((p, lib.albums()?, lib.groups()?)))
@@ -462,16 +485,47 @@ impl Ui {
             }
             Err(e) => self.say(&format!("The library can't be read: {e}"), None::<fn(&Rc<Ui>)>),
         }
+        crate::times::say("reload", start);
     }
 
-    /// Change the library, then show it. False when it didn't work.
+    /// Change albums or groups, then show them. False when it didn't work.
     pub fn change(self: &Rc<Self>, f: impl FnOnce(&mut Library) -> Result<(), yaad_library::Error>) -> bool {
-        let done = f(&mut self.lib.borrow_mut());
-        if let Err(e) = &done {
-            self.say(&format!("That couldn't be saved: {e}"), None::<fn(&Rc<Ui>)>);
+        let read = {
+            let mut lib = self.lib.borrow_mut();
+            f(&mut lib).and_then(|()| Ok((lib.albums()?, lib.groups()?)))
+        };
+        self.changed(read, |s, (a, g)| (s.albums, s.groups) = (a, g))
+    }
+
+    fn love(self: &Rc<Self>, ids: &[i64], on: bool) -> bool {
+        let done = self.lib.borrow_mut().set_favourite(ids, on);
+        self.changed(done, |s, ()| s.touch(ids, |p| p.favourite = on))
+    }
+
+    /// Into Yaad's Trash (with the time), or out of it.
+    fn set_trashed(self: &Rc<Self>, ids: &[i64], when: Option<i64>) -> bool {
+        let done = self.lib.borrow_mut().set_trashed(ids, when);
+        self.changed(done, |s, ()| s.touch(ids, |p| p.trashed = when))
+    }
+
+    /// The library is saved: show the same change here. If it isn't, show
+    /// what the library says.
+    fn changed<T>(self: &Rc<Self>, done: Result<T, yaad_library::Error>, f: impl FnOnce(&mut State, T)) -> bool {
+        match done {
+            Ok(t) => {
+                let start = std::time::Instant::now();
+                f(&mut self.state.borrow_mut(), t);
+                self.viewer.refresh();
+                self.later();
+                crate::times::say("change", start);
+                true
+            }
+            Err(e) => {
+                self.say(&format!("That couldn't be saved: {e}"), None::<fn(&Rc<Ui>)>);
+                self.reload();
+                false
+            }
         }
-        self.reload();
-        done.is_ok()
     }
 
     /// A short message, with a way back if there is one.
@@ -505,19 +559,95 @@ impl Ui {
             return;
         }
         let now = glib::DateTime::now_utc().map_or(0, |t| t.to_unix());
-        if self.change(|l| l.set_trashed(&ids, Some(now))) {
+        if self.set_trashed(&ids, Some(now)) {
             self.say(
                 &format!("{} moved to Trash", photos(ids.len())),
                 Some(move |ui: &Rc<Ui>| {
-                    ui.change(|l| l.set_trashed(&ids, None));
+                    ui.set_trashed(&ids, None);
                 }),
             );
         }
     }
 
+    /// Out of Trash, to where they were.
+    pub fn restore(self: &Rc<Self>, ids: Vec<i64>) {
+        let was: Vec<(i64, Option<i64>)> = {
+            let state = self.state.borrow();
+            ids.iter().filter_map(|i| Some((*i, state.get(*i)?.photo.trashed))).collect()
+        };
+        if !ids.is_empty() && self.set_trashed(&ids, None) {
+            self.say(
+                &format!("{} restored", photos(ids.len())),
+                Some(move |ui: &Rc<Ui>| {
+                    for (id, when) in &was {
+                        ui.set_trashed(&[*id], *when);
+                    }
+                }),
+            );
+        }
+    }
+
+    /// Ask, then move the files of photos in Trash to the computer's own Trash.
+    fn throw_away(self: &Rc<Self>, ids: Vec<i64>) {
+        if ids.is_empty() {
+            return;
+        }
+        let ask = adw::AlertDialog::builder()
+            .heading(format!("Delete {}?", photos(ids.len())))
+            .body("The files go to the computer’s own Trash. You can still get them back from there.")
+            .build();
+        ask.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
+        ask.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        ask.set_close_response("cancel");
+        let me = self.clone();
+        ask.connect_response(Some("delete"), move |_, _| {
+            me.select(false);
+            let files: Vec<(i64, String)> = {
+                let state = me.state.borrow();
+                ids.iter().filter_map(|i| Some((*i, state.get(*i)?.photo.file.path.clone()))).collect()
+            };
+            me.to_system_trash(files, true);
+        });
+        ask.present(Some(&self.window));
+    }
+
+    /// All together, and one message at the end.
+    fn to_system_trash(self: &Rc<Self>, files: Vec<(i64, String)>, tell: bool) {
+        if files.is_empty() {
+            return;
+        }
+        let me = self.clone();
+        glib::spawn_future_local(async move {
+            let (mut done, mut kept) = (Vec::new(), 0);
+            for (id, path) in files {
+                match gio::File::for_path(&path).trash_future(glib::Priority::LOW).await {
+                    Ok(()) => done.push((id, path)),
+                    Err(e) => {
+                        eprintln!("yaad: {path}: {e}");
+                        kept += 1;
+                    }
+                }
+            }
+            let saved = {
+                let (ids, paths): (Vec<i64>, Vec<String>) = done.into_iter().unzip();
+                let mut lib = me.lib.borrow_mut();
+                lib.set_trashed(&ids, None).and_then(|()| lib.gone(&paths)).map(|()| paths.len())
+            };
+            me.reload();
+            match saved {
+                Err(e) => me.say(&format!("That couldn't be saved: {e}"), None::<fn(&Rc<Ui>)>),
+                Ok(_) if kept > 0 && tell => {
+                    me.say(&format!("{} couldn’t be moved to the computer’s Trash", photos(kept)), None::<fn(&Rc<Ui>)>);
+                }
+                Ok(n) if tell => me.say(&format!("{} deleted", photos(n)), None::<fn(&Rc<Ui>)>),
+                Ok(_) => {}
+            }
+        });
+    }
+
     pub fn favourite(self: &Rc<Self>, id: i64) {
         let on = self.state.borrow().get(id).is_some_and(|i| i.photo.favourite);
-        self.change(|l| l.set_favourite(&[id], !on));
+        self.love(&[id], !on);
     }
 
     pub fn copy(self: &Rc<Self>, text: &str) {
@@ -537,18 +667,7 @@ impl Ui {
             .filter(|i| i.photo.trashed.is_some_and(|t| t < old))
             .map(|i| (i.id(), i.photo.file.path.clone()))
             .collect();
-        for (id, path) in due {
-            let me = self.clone();
-            let file = gio::File::for_path(&path);
-            file.trash_async(glib::Priority::LOW, gio::Cancellable::NONE, move |done| {
-                if done.is_ok() {
-                    me.change(|l| {
-                        l.set_trashed(&[id], None)?;
-                        l.gone(&[path])
-                    });
-                }
-            });
-        }
+        self.to_system_trash(due, false);
     }
 
     fn did(self: &Rc<Self>, d: Did) {
@@ -558,9 +677,6 @@ impl Ui {
                     if !p.remove(&id) {
                         p.insert(id);
                     }
-                } else if *self.page.borrow() == Page::Trash {
-                    self.change(|l| l.set_trashed(&[id], None));
-                    return self.say("Photo restored", None::<fn(&Rc<Ui>)>);
                 } else {
                     self.remember_search();
                     let list = self.shown().iter().map(|i| i.id()).collect();
@@ -579,12 +695,25 @@ impl Ui {
                 at.push(f);
                 self.go(Page::Folder(at));
             }
-            Did::Cover(Goal::Year(_)) => self.set_group(Group::Months),
+            Did::Cover(Goal::Year(y)) => {
+                self.set_group(Group::Months);
+                let me = self.clone();
+                glib::idle_add_local_once(move || me.grid.jump(y, None));
+            }
             Did::Cover(Goal::Month(y, m)) => {
                 self.set_group(Group::All);
                 let me = self.clone();
                 // After the photos are back in the list.
-                glib::idle_add_local_once(move || me.grid.jump((y, m)));
+                glib::idle_add_local_once(move || me.grid.jump(y, Some(m)));
+            }
+            Did::Leave(way) => {
+                let back = way == gtk::DirectionType::TabBackward;
+                let stops: [&gtk::Widget; 4] = if back {
+                    [self.above.upcast_ref(), self.find.upcast_ref(), self.big_box.upcast_ref(), self.header.upcast_ref()]
+                } else {
+                    [self.actions.upcast_ref(), self.months.upcast_ref(), self.orbit.upcast_ref(), if self.rail.is_mapped() { self.rail.upcast_ref() } else { self.nav.upcast_ref() }]
+                };
+                stops.iter().any(|w| w.is_mapped() && w.child_focus(way));
             }
             Did::EditAlbum(id) => crate::dialogs::album(self, Some(id), Vec::new()),
             Did::EditGroup(name) => crate::dialogs::group_name(self, Some(name)),
@@ -718,8 +847,8 @@ impl Ui {
     fn select(self: &Rc<Self>, on: bool) {
         if self.picked.borrow().is_some() != on {
             self.picked.replace(on.then(BTreeSet::new));
-            self.show_picked();
             self.bar();
+            self.show_picked();
         }
     }
 
@@ -730,6 +859,8 @@ impl Ui {
     fn show_picked(&self) {
         let picked = self.picked.borrow().clone();
         self.actions.set_visible(picked.is_some());
+        // Both have their place at the bottom.
+        self.orbit.set_visible(self.room.get() == Room::Phone && picked.is_none());
         if let Some(p) = &picked {
             self.title.set_text(&format!("{} Selected", p.len()));
             let mut child = self.actions.first_child();
@@ -744,10 +875,14 @@ impl Ui {
     fn actions(self: &Rc<Self>) {
         // A dialog opened from the menu gives the focus back to the menu, which
         // is closed by then, and no key would work.
-        self.window.connect_visible_dialog_notify(|w| {
-            if w.visible_dialog().is_none() {
-                let w = w.clone();
-                glib::idle_add_local_once(move || GtkWindowExt::set_focus(&w, gtk::Widget::NONE));
+        let me = Rc::downgrade(self);
+        self.window.connect_visible_dialog_notify(move |w| {
+            if let (None, Some(me)) = (w.visible_dialog(), me.upgrade()) {
+                glib::idle_add_local_once(move || {
+                    if !me.viewer.take_keys() {
+                        GtkWindowExt::set_focus(&me.window, gtk::Widget::NONE);
+                    }
+                });
             }
         });
         let act = |name: &str, keys: &[&str], f: fn(&Rc<Ui>)| {
@@ -806,7 +941,7 @@ impl Ui {
         act("zoom-in", &["<Ctrl>plus", "<Ctrl>equal", "<Ctrl>KP_Add"], |ui| ui.viewer.zoom_by(0.5));
         act("zoom-out", &["<Ctrl>minus", "<Ctrl>KP_Subtract"], |ui| ui.viewer.zoom_by(-0.5));
         act("preferences", &["<Ctrl>comma"], crate::dialogs::preferences);
-        act("shortcuts", &["<Ctrl>question"], crate::dialogs::shortcuts);
+        act("shortcuts", &["<Ctrl>question", "F1"], crate::dialogs::shortcuts);
         act("updates", &[], crate::updates::check);
         act("donate", &[], |ui| ui.open(crate::dialogs::DONATE));
         act("about", &[], crate::dialogs::about);
@@ -821,9 +956,14 @@ impl Ui {
                 Key::Escape if picking => me.select(false),
                 Key::Delete if picking => {
                     let ids = me.picks();
-                    me.select(false);
-                    me.trash(ids);
+                    if *me.page.borrow() == Page::Trash {
+                        me.throw_away(ids);
+                    } else {
+                        me.select(false);
+                        me.trash(ids);
+                    }
                 }
+                Key::Escape if *me.page.borrow() == Page::Search => me.go(Page::Photos),
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop
@@ -954,7 +1094,7 @@ impl Ui {
         let page = self.page.borrow();
         let grid = match *page {
             Page::Photos => self.group.get() == Group::All,
-            Page::Search | Page::Favourites | Page::Album(_) | Page::Thing(_) | Page::Folder(_) => true,
+            Page::Search | Page::Favourites | Page::Trash | Page::Album(_) | Page::Thing(_) | Page::Folder(_) => true,
             _ => false,
         };
         grid && !self.shown().is_empty()
@@ -1086,6 +1226,15 @@ impl Ui {
             ends[3].remove_css_class("on");
         }
         self.header.set_show_title(true);
+        // An empty page says it itself.
+        let folder = self.settings.borrow().folder.clone();
+        self.banner.set_title(&glib::markup_escape_text(&if folder.is_dir() {
+            format!("Yaad can’t read all of {}", crate::dialogs::short(&folder))
+        } else {
+            format!("Photo folder not found: {}", crate::dialogs::short(&folder))
+        }));
+        let known = !self.state.borrow().items.is_empty();
+        self.banner.set_revealed(known && !self.scanning.get() && !self.trouble.borrow().is_empty());
     }
 
     fn titles(&self, page: &Page) -> (String, String) {
@@ -1446,13 +1595,13 @@ impl Ui {
                     return;
                 }
                 let all = gtk::Button::builder().label("Restore All").build();
-                let me = self.clone();
-                all.connect_clicked(move |_| {
-                    if me.change(|l| l.set_trashed(&ids, None)) {
-                        me.say(&format!("{} restored", photos(ids.len())), None::<fn(&Rc<Ui>)>);
-                    }
-                });
+                let (me, back) = (self.clone(), ids.clone());
+                all.connect_clicked(move |_| me.restore(back.clone()));
                 bar.add(&all);
+                let empty = gtk::Button::builder().label("Empty Trash…").css_classes(["danger"]).build();
+                let me = self.clone();
+                empty.connect_clicked(move |_| me.throw_away(ids.clone()));
+                bar.add(&empty);
             }
             _ => return,
         }
@@ -1751,7 +1900,7 @@ impl Ui {
                 b.add_css_class("year");
             }
             let me = self.clone();
-            b.connect_clicked(move |_| me.grid.jump((y, m)));
+            b.connect_clicked(move |_| me.grid.jump(y, Some(m)));
             if self.months.first_child().is_some() {
                 self.months.append(&gtk::Box::builder().vexpand(true).build());
             }
@@ -1778,9 +1927,21 @@ impl Ui {
             self.actions.append(&button);
             button
         };
+        let last = |b: gtk::Button| {
+            b.add_css_class("flat");
+            b.set_hexpand(true);
+            b.set_halign(gtk::Align::End);
+        };
+        if *page == Page::Trash {
+            button(make("Restore", "yaad-back-symbolic", "suggested-action"), |ui, ids| {
+                ui.select(false);
+                ui.restore(ids);
+            });
+            return last(button(make("Delete…", "yaad-trash-symbolic", "danger"), |ui, ids| ui.throw_away(ids)));
+        }
         button(make("Favourite", "yaad-heart-symbolic", "suggested-action"), |ui, ids| {
             ui.select(false);
-            if ui.change(|l| l.set_favourite(&ids, true)) {
+            if ui.love(&ids, true) {
                 ui.say(&format!("{} added to Favourites", photos(ids.len())), None::<fn(&Rc<Ui>)>);
             }
         });
@@ -1797,13 +1958,10 @@ impl Ui {
         } else {
             button(make("Add to Album", "yaad-album-symbolic", "fill"), crate::dialogs::add_to_album);
         }
-        let delete = button(make("Delete", "yaad-trash-symbolic", "danger"), |ui, ids| {
+        last(button(make("Delete", "yaad-trash-symbolic", "danger"), |ui, ids| {
             ui.select(false);
             ui.trash(ids);
-        });
-        delete.add_css_class("flat");
-        delete.set_hexpand(true);
-        delete.set_halign(gtk::Align::End);
+        }));
     }
 
     /// A page with nothing on it says what to do about that.

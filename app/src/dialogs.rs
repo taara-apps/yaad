@@ -737,13 +737,23 @@ fn fill_smart(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
     let forget = gtk::Button::builder().label("Delete").css_classes(["danger"]).build();
     let me = ui.clone();
     forget.connect_clicked(move |b| {
-        // Off first: otherwise they would start again at once.
-        me.settings.borrow_mut().jobs.clear();
-        me.settings.borrow().save();
-        me.send_models();
-        me.work.forget(None);
-        b.set_sensitive(false);
-        b.set_label("Deleted");
+        let ask = adw::AlertDialog::builder()
+            .heading("Delete What Yaad Has Learned?")
+            .body("All tags, captions and text go, and the models are turned off. The models have to read every photo again to bring them back. Your photos stay.")
+            .build();
+        ask.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
+        ask.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        ask.set_close_response("cancel");
+        let (me, button) = (me.clone(), b.clone());
+        ask.connect_response(Some("delete"), move |_, _| {
+            // Off first: otherwise they would start again at once.
+            me.settings.borrow_mut().jobs.clear();
+            me.settings.borrow().save();
+            me.send_models();
+            me.work.forget(None);
+            button.set_label("Deleted");
+        });
+        ask.present(Some(b));
     });
     learning.append(&row(
         "What Yaad Has Learned",

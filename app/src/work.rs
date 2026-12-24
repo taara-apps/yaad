@@ -2,6 +2,7 @@
 //! another shows photos to the models that are on. Both have their own
 //! connection to the library and tell the window when something changed.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -22,6 +23,8 @@ pub enum Event {
     Scanning(bool),
     /// The folder, or part of it, can't be read.
     Folder(String),
+    /// Files that can't be shown because of their names.
+    Unnamed(usize),
     /// How many photos a model still has to see. 0: done.
     Learning { model: String, left: usize },
     /// A model gave up.
@@ -128,13 +131,28 @@ fn keep_up(
     tell: &async_channel::Sender<Event>,
 ) {
     let mut folder = PathBuf::new();
-    let mut watcher = None;
-    while let Ok(order) = orders.recv() {
+    // Held for as long as it should watch.
+    let mut _watcher = None;
+    let (mut watched, mut state) = (false, Place::Gone);
+    loop {
+        // A folder that isn't there can't be watched, and a disk that is
+        // plugged in makes no event: look for it now and then.
+        let order = if watched && state != Place::Filled {
+            match orders.recv_timeout(Duration::from_secs(5)) {
+                Ok(o) => o,
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) if place(&folder) == state => continue,
+                Err(RecvTimeoutError::Timeout) => Files::Folder(folder.clone(), true),
+            }
+        } else {
+            let Ok(o) = orders.recv() else { return };
+            o
+        };
         match order {
             Files::Quit => return,
             Files::Folder(f, watch) => {
-                folder = f;
-                watcher = if watch { watch_folder(&folder, touch.clone()) } else { None };
+                (folder, watched) = (f, watch);
+                _watcher = if watch { watch_folder(&folder, touch.clone()) } else { None };
             }
             Files::Touched => {
                 // A copy of many photos is many events: wait until it's quiet.
@@ -143,8 +161,8 @@ fn keep_up(
                     match orders.recv_timeout(Duration::from_millis(1200)) {
                         Ok(Files::Touched) => {}
                         Ok(Files::Folder(f, watch)) => {
-                            folder = f;
-                            watcher = if watch { watch_folder(&folder, touch.clone()) } else { None };
+                            (folder, watched) = (f, watch);
+                            _watcher = if watch { watch_folder(&folder, touch.clone()) } else { None };
                         }
                         Ok(Files::Quit) | Err(RecvTimeoutError::Disconnected) => return,
                         Err(RecvTimeoutError::Timeout) => break,
@@ -152,6 +170,7 @@ fn keep_up(
                 }
             }
         }
+        state = place(&folder);
         say(tell, Event::Scanning(true));
         if let Err(e) = scan(&mut lib, &folder, tell).and_then(|()| look(&mut lib, tell)) {
             say(tell, Event::Folder(e));
@@ -160,8 +179,55 @@ fn keep_up(
             return;
         }
         let _ = learn.send(Learn::Wake);
+        // The watcher of a folder that went away watches nothing.
+        if state == Place::Gone {
+            _watcher = None;
+        }
     }
-    drop(watcher);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Gone,
+    Empty,
+    Filled,
+}
+
+fn place(folder: &Path) -> Place {
+    match std::fs::read_dir(folder) {
+        Err(_) => Place::Gone,
+        Ok(mut d) => if d.next().is_some() { Place::Filled } else { Place::Empty },
+    }
+}
+
+/// Files that have another name or place now, with the old one before it.
+/// The size and the time of change stay when a file moves.
+fn moves(files: Vec<(String, u64, i64)>, found: &[PathBuf]) -> Vec<(String, String)> {
+    let known: HashSet<&str> = files.iter().map(|f| f.0.as_str()).collect();
+    let new: Vec<&str> = found.iter().filter_map(|p| p.to_str()).filter(|p| !known.contains(p)).collect();
+    if new.is_empty() {
+        return Vec::new();
+    }
+    let mut lost: HashMap<(u64, i64), Vec<&str>> = HashMap::new();
+    for (path, size, modified) in files.iter().filter(|f| !Path::new(&f.0).exists()) {
+        lost.entry((*size, *modified)).or_default().push(path);
+    }
+    let name = |p: &str| Path::new(p).file_name().map(ToOwned::to_owned);
+    let mut moved = Vec::new();
+    // Those that kept their name first: they are the surest.
+    for sure in [true, false] {
+        for to in &new {
+            if moved.iter().any(|(_, t)| t == to) {
+                continue;
+            }
+            let Some(l) = yaad_scan::stamp(Path::new(to)).ok().and_then(|s| lost.get_mut(&s)) else { continue };
+            let at = if sure { l.iter().position(|f| name(f) == name(to)) } else { (l.len() == 1).then_some(0) };
+            if let Some(at) = at {
+                moved.push((l.remove(at).to_owned(), (*to).to_owned()));
+            }
+        }
+    }
+    moved
 }
 
 fn watch_folder(folder: &Path, touch: Sender<Files>) -> Option<notify::RecommendedWatcher> {
@@ -181,12 +247,21 @@ fn watch_folder(folder: &Path, touch: Sender<Files>) -> Option<notify::Recommend
 /// Bring the library up to date with the folder.
 fn scan(lib: &mut Library, folder: &Path, tell: &async_channel::Sender<Event>) -> Result<(), String> {
     let say_db = |e: yaad_library::Error| e.to_string();
-    let mut known = lib.known().map_err(say_db)?;
     let (found, trouble) = yaad_scan::walk(folder);
+    let moved = moves(lib.files().map_err(say_db)?, &found);
+    if !moved.is_empty() {
+        lib.moved(&moved).map_err(say_db)?;
+        say(tell, Event::Changed);
+    }
+    let mut known = lib.known().map_err(say_db)?;
     let mut fresh = Vec::new();
+    let (mut unnamed, mut told) = (0, None::<Instant>);
     for path in found {
         // Names that aren't UTF-8 can't be remembered yet.
-        let Some(name) = path.to_str() else { continue };
+        let Some(name) = path.to_str() else {
+            unnamed += 1;
+            continue;
+        };
         let before = known.remove(name);
         if before.is_some() && before == yaad_scan::stamp(&path).ok() {
             continue;
@@ -208,16 +283,21 @@ fn scan(lib: &mut Library, folder: &Path, tell: &async_channel::Sender<Event>) -
         if fresh.len() == 200 {
             lib.put(&fresh).map_err(say_db)?;
             fresh.clear();
-            say(tell, Event::Changed);
+            // The window reads everything again each time.
+            if told.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+                say(tell, Event::Changed);
+                told = Some(Instant::now());
+            }
         }
     }
+    say(tell, Event::Unnamed(unnamed));
     lib.put(&fresh).map_err(say_db)?;
     // Only a complete listing can say that a photo is gone.
     let gone: Vec<String> = known.into_keys().collect();
     if trouble.is_none() && !gone.is_empty() {
         lib.gone(&gone).map_err(say_db)?;
     }
-    if !fresh.is_empty() || !gone.is_empty() {
+    if told.is_some() || !fresh.is_empty() || !gone.is_empty() {
         say(tell, Event::Changed);
     }
     trouble.map_or(Ok(()), Err)
@@ -400,4 +480,25 @@ fn on_mains() -> bool {
         }
     }
     !battery
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renamed_photos_are_known_again() {
+        let d = tempfile::tempdir().unwrap();
+        let at = |n: &str| d.path().join(n).to_str().unwrap().to_owned();
+        std::fs::create_dir(at("trip")).unwrap();
+        std::fs::write(at("trip/a.jpg"), b"one").unwrap();
+        std::fs::write(at("copy.jpg"), b"copy").unwrap();
+        std::fs::write(at("here.jpg"), b"copy").unwrap();
+        let stamp = |n: &str| yaad_scan::stamp(Path::new(&at(n))).unwrap();
+        let (a, c) = (stamp("trip/a.jpg"), stamp("here.jpg"));
+        let files = vec![(at("old/a.jpg"), a.0, a.1), (at("here.jpg"), c.0, c.1)];
+        let found: Vec<PathBuf> = ["trip/a.jpg", "copy.jpg", "here.jpg"].iter().map(|n| at(n).into()).collect();
+        // A copy is a new photo: the first one is still there.
+        assert_eq!(moves(files, &found), [(at("old/a.jpg"), at("trip/a.jpg"))]);
+    }
 }

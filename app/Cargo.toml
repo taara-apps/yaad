@@ -23,3 +23,6 @@ yaad-scan = { path = "../bricks/scan" }
 yaad-thumb = { path = "../bricks/thumb" }
 yaad-tidy = { path = "../bricks/tidy" }
 yaad-update = { path = "../bricks/update" }
+
+[dev-dependencies]
+tempfile = "3"

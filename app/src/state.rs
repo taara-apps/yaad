@@ -16,6 +16,7 @@ pub const MONTHS: [&str; 12] = [
 ];
 
 /// A photo, with its labels sorted out.
+#[derive(Clone)]
 pub struct Item {
     pub photo: Photo,
     pub key: Key,
@@ -155,6 +156,8 @@ pub struct State {
     pub names: Names,
     /// Every word that captions, texts and file names use.
     pub words: HashSet<String>,
+    /// Show one photo of each moment.
+    stack: bool,
     /// Where the photos are.
     folder: std::path::PathBuf,
     /// The best photo of a moment → how many there are.
@@ -177,14 +180,33 @@ impl State {
                 .collect()
         };
         let names = Names { people: unique(|i| &i.people), places: unique(|i| &i.places), things: unique(|i| &i.things) };
-        let (mut stacks, mut behind) = (HashMap::new(), HashSet::new());
         let words = items
             .iter()
             .flat_map(|i| yaad_query::words(&i.words))
             .filter(|w| w.chars().count() > 2 && w.chars().all(char::is_alphabetic))
             .collect();
-        if s.stack {
-            let shots: Vec<_> = items
+        let mut me = State { items, at, albums, groups, names, words, folder: s.folder.clone(), stack: s.stack, ..State::default() };
+        me.pile();
+        me
+    }
+
+    /// Change what a person says about photos, without reading all again.
+    pub fn touch(&mut self, ids: &[i64], f: impl Fn(&mut Photo)) {
+        for id in ids {
+            if let Some(&i) = self.at.get(id) {
+                f(&mut std::rc::Rc::make_mut(&mut self.items[i]).photo);
+            }
+        }
+        self.pile();
+    }
+
+    /// Find the photos of the same moment.
+    fn pile(&mut self) {
+        self.stacks.clear();
+        self.behind.clear();
+        if self.stack {
+            let shots: Vec<_> = self
+                .items
                 .iter()
                 .filter(|i| i.photo.trashed.is_none())
                 .filter_map(|i| {
@@ -198,11 +220,10 @@ impl State {
                 })
                 .collect();
             for g in yaad_tidy::similar(&shots) {
-                stacks.insert(g[0], g.len());
-                behind.extend(&g[1..]);
+                self.stacks.insert(g[0], g.len());
+                self.behind.extend(&g[1..]);
             }
         }
-        State { items, at, albums, groups, names, words, folder: s.folder.clone(), stacks, behind }
     }
 
     pub fn get(&self, id: i64) -> Option<&std::rc::Rc<Item>> {

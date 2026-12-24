@@ -74,6 +74,8 @@ pub enum Did {
     Cover(Goal),
     EditAlbum(i64),
     EditGroup(String),
+    /// Tab was pressed: on to what comes after the photos, or back.
+    Leave(gtk::DirectionType),
 }
 
 struct Shown {
@@ -106,6 +108,8 @@ pub struct Grid {
     /// Pictures of the line that is being built.
     fresh: RefCell<Vec<Picture>>,
     looking: Cell<bool>,
+    /// Counts the ways to a date: a new one ends the one before.
+    jumps: Cell<u32>,
     hidden: Cell<bool>,
     did: Box<dyn Fn(Did)>,
     /// Which photos are ticked, while selecting.
@@ -139,6 +143,7 @@ impl Grid {
             built: RefCell::default(),
             fresh: RefCell::default(),
             looking: Cell::default(),
+            jumps: Cell::default(),
             hidden: Cell::default(),
             did: Box::new(did),
             picked: RefCell::default(),
@@ -161,8 +166,9 @@ impl Grid {
             let line = me.build(&line);
             li.set_child(Some(&line));
             let pictures = me.fresh.take();
-            if !pictures.is_empty() {
-                me.built.borrow_mut().push(Built { item: li, line, pictures, near: false });
+            let any = !pictures.is_empty();
+            me.built.borrow_mut().push(Built { item: li, line, pictures, near: false });
+            if any {
                 me.look();
             }
         });
@@ -187,6 +193,23 @@ impl Grid {
             }
             li.set_child(gtk::Widget::NONE);
         });
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&me);
+        keys.connect_key_pressed(move |_, key, _, state| {
+            use gtk::gdk::ModifierType;
+            let free = !state.intersects(ModifierType::CONTROL_MASK | ModifierType::ALT_MASK);
+            if weak.upgrade().is_some_and(|me| free && me.key(key)) { glib::Propagation::Stop } else { glib::Propagation::Proceed }
+        });
+        me.scroll.add_controller(keys);
+        // The rows can't have the focus, so Tab stops at the frame around them:
+        // on to the first photo in sight.
+        let weak = Rc::downgrade(&me);
+        me.scroll.connect_has_focus_notify(move |s| {
+            if let Some(me) = weak.upgrade().filter(|_| s.has_focus()) {
+                glib::idle_add_local_once(move || me.enter());
+            }
+        });
         let weak = Rc::downgrade(&me);
         me.scroll.vadjustment().connect_value_changed(move |_| {
             if let Some(me) = weak.upgrade() {
@@ -207,6 +230,15 @@ impl Grid {
             self.thumbs.forget();
         } else {
             self.look();
+        }
+    }
+
+    /// The files may be readable now: ask again for pictures that failed.
+    pub fn again(&self) {
+        for p in self.built.borrow().iter().filter(|b| b.near).flat_map(|b| &b.pictures) {
+            if p.slot.picture.paintable().is_none() {
+                self.thumbs.show(&p.slot, &p.key, p.size);
+            }
         }
     }
 
@@ -279,12 +311,119 @@ impl Grid {
         self.scroll.vadjustment().set_value(0.0);
     }
 
-    pub fn jump(&self, to: (i32, u32)) {
-        let at = self.lines.borrow().iter().position(|l| matches!(l, Line::Heading { month, .. } if *month == Some(to)));
-        let Some(at) = at else { return };
-        // From below, a line comes to rest at the top.
-        self.view.scroll_to(self.store.n_items() - 1, gtk::ListScrollFlags::NONE, None);
-        self.view.scroll_to(at as u32, gtk::ListScrollFlags::NONE, None);
+    /// To a month's heading, or the first cover of a year.
+    pub fn jump(self: &Rc<Self>, year: i32, month: Option<u32>) {
+        self.to(|l| match (l, month) {
+            (Line::Heading { month: at, .. }, Some(m)) => *at == Some((year, m)),
+            (Line::Covers { covers, .. }, None) => covers.iter().any(|c| matches!(c.goal, Goal::Month(y, _) if y == year)),
+            _ => false,
+        });
+    }
+
+    /// Bring a line to the top. The list only guesses how tall the lines are
+    /// that it hasn't made yet, so go there, look, and put it right.
+    fn to(self: &Rc<Self>, is: impl Fn(&Line) -> bool) {
+        let Some(at) = self.lines.borrow().iter().position(is) else { return };
+        let at = at as u32;
+        self.view.scroll_to(at, gtk::ListScrollFlags::NONE, None);
+        let mine = self.jumps.get() + 1;
+        self.jumps.set(mine);
+        let (me, left, still) = (self.clone(), Cell::new(40), Cell::new(0));
+        self.view.add_tick_callback(move |view, _| {
+            left.set(left.get() - 1);
+            if left.get() == 0 || me.jumps.get() != mine || at >= me.store.n_items() {
+                return glib::ControlFlow::Break;
+            }
+            let place = me.built.borrow().iter().find(|b| b.item.position() == at && b.line.is_mapped()).and_then(|b| {
+                Some(b.line.compute_bounds(view)?.y())
+            });
+            let Some(y) = place else {
+                view.scroll_to(at, gtk::ListScrollFlags::NONE, None);
+                return glib::ControlFlow::Continue;
+            };
+            let bar = me.scroll.vadjustment();
+            let to = (bar.value() + f64::from(y) - 12.0).clamp(0.0, (bar.upper() - bar.page_size()).max(0.0));
+            if (to - bar.value()).abs() > 1.0 {
+                still.set(0);
+                bar.set_value(to);
+            } else {
+                still.set(still.get() + 1);
+            }
+            if still.get() > 3 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+        });
+    }
+
+    /// The list moves between rows; people move between photos.
+    fn key(self: &Rc<Self>, key: gtk::gdk::Key) -> bool {
+        use gtk::gdk::Key;
+        let bar = self.scroll.vadjustment();
+        let page = bar.page_size() * 0.9;
+        match key {
+            Key::Page_Down => bar.set_value(bar.value() + page),
+            Key::Page_Up => bar.set_value(bar.value() - page),
+            Key::Home => self.top(),
+            Key::End if self.store.n_items() > 0 => {
+                self.view.scroll_to(self.store.n_items() - 1, gtk::ListScrollFlags::NONE, None);
+            }
+            Key::Tab | Key::ISO_Left_Tab => {
+                if self.here().is_none() {
+                    return false;
+                }
+                let back = key == Key::ISO_Left_Tab;
+                (self.did)(Did::Leave(if back { gtk::DirectionType::TabBackward } else { gtk::DirectionType::TabForward }));
+                return true;
+            }
+            Key::Left | Key::Right | Key::Up | Key::Down => {
+                let Some(from) = self.here() else { return false };
+                let way = match key {
+                    Key::Left => Way::Left,
+                    Key::Right => Way::Right,
+                    Key::Up => Way::Up,
+                    _ => Way::Down,
+                };
+                if let Some((line, n)) = beside(&self.lines.borrow(), from, way) {
+                    self.view.scroll_to(line as u32, gtk::ListScrollFlags::NONE, None);
+                    let to = self.built.borrow().iter().find(|b| b.item.position() as usize == line).map(|b| b.line.clone());
+                    if let Some(b) = to.and_then(|l| kids(&l).nth(n)) {
+                        b.grab_focus();
+                    }
+                }
+                return true;
+            }
+            _ => return false,
+        }
+        let me = self.clone();
+        // When the lines are in their place.
+        glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || me.enter());
+        true
+    }
+
+    /// The line and the number of the photo or cover the keyboard is at.
+    fn here(&self) -> Option<(usize, usize)> {
+        let focus = self.view.root()?.focus()?;
+        let built = self.built.borrow();
+        let b = built.iter().find(|b| !b.pictures.is_empty() && focus.is_ancestor(&b.line))?;
+        Some((b.item.position() as usize, kids(&b.line).position(|k| k == focus)?))
+    }
+
+    fn enter(&self) {
+        let mut lines: Vec<(u32, gtk::Widget)> = self
+            .built
+            .borrow()
+            .iter()
+            .filter(|b| b.line.is_mapped() && !b.pictures.is_empty())
+            .filter(|b| b.line.compute_bounds(&self.view).is_some_and(|r| r.y() >= 0.0))
+            .map(|b| (b.item.position(), b.line.clone()))
+            .collect();
+        lines.sort_by_key(|l| l.0);
+        if let Some((_, l)) = lines.first() {
+            l.child_focus(gtk::DirectionType::TabForward);
+        }
+    }
+
+    /// The keyboard is at this photo.
+    pub fn focus(&self, id: i64) -> bool {
+        self.shown.borrow().get(&id).is_some_and(|s| s.button.grab_focus())
     }
 
     pub fn pick(&self, picked: Option<std::collections::BTreeSet<i64>>) {
@@ -464,6 +603,69 @@ impl Grid {
     }
 }
 
+fn kids(w: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> + use<> {
+    std::iter::successors(w.first_child(), gtk::prelude::WidgetExt::next_sibling)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// The photo or cover next to this one: (line, number in the line).
+fn beside(lines: &[Line], (line, n): (usize, usize), way: Way) -> Option<(usize, usize)> {
+    // Left, top, right and bottom of all in a line.
+    let places = |l: &Line| -> Vec<[i32; 4]> {
+        match l {
+            Line::Photos { tiles, .. } => tiles.iter().map(|t| [t.x, t.y, t.x + t.width, t.y + t.height]).collect(),
+            Line::Covers { covers, width, height } => {
+                (0..covers.len() as i32).map(|i| [i * (width + 24), 0, i * (width + 24) + width, *height]).collect()
+            }
+            _ => Vec::new(),
+        }
+    };
+    let mine = places(lines.get(line)?);
+    let at = *mine.get(n)?;
+    let middle = |p: &[i32; 4]| (p[0] + p[2]) / 2;
+    let near = mine
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| match way {
+            Way::Left => p[2] <= at[0] && p[1] < at[3] && at[1] < p[3],
+            Way::Right => p[0] >= at[2] && p[1] < at[3] && at[1] < p[3],
+            Way::Up => p[3] <= at[1] && p[0] < at[2] && at[0] < p[2],
+            Way::Down => p[1] >= at[3] && p[0] < at[2] && at[0] < p[2],
+        })
+        .min_by_key(|(_, p)| match way {
+            Way::Left => (at[0] - p[2], (p[1] - at[1]).abs()),
+            Way::Right => (p[0] - at[2], (p[1] - at[1]).abs()),
+            Way::Up => (at[1] - p[3], (middle(p) - middle(&at)).abs()),
+            Way::Down => (p[1] - at[3], (middle(p) - middle(&at)).abs()),
+        });
+    if let Some((n, _)) = near {
+        return Some((line, n));
+    }
+    let forward = matches!(way, Way::Right | Way::Down);
+    let mut others: Box<dyn Iterator<Item = usize>> =
+        if forward { Box::new(line + 1..lines.len()) } else { Box::new((0..line).rev()) };
+    let (to, there) = others.find_map(|i| Some((i, places(&lines[i]))).filter(|p| !p.1.is_empty()))?;
+    let n = match way {
+        Way::Right => 0,
+        Way::Left => there.len() - 1,
+        // The nearest edge first, then the one above or below.
+        _ => {
+            let edge = |p: &[i32; 4]| if forward { p[1] } else { -p[3] };
+            let first = there.iter().map(edge).min()?;
+            let row = there.iter().enumerate().filter(|(_, p)| edge(p) == first);
+            row.min_by_key(|(_, p)| (middle(p) - middle(&at)).abs())?.0
+        }
+    };
+    Some((to, n))
+}
+
 /// A line of text on the left, in one of the styles of style.css.
 pub fn words(text: &str, class: &str) -> gtk::Label {
     gtk::Label::builder()
@@ -473,4 +675,26 @@ pub fn words(text: &str, class: &str) -> gtk::Label {
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .css_classes([class])
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrows_go_to_the_photo_beside() {
+        let covers = |n: usize| Line::Covers {
+            covers: vec![Cover { key: None, title: String::new(), sub: String::new(), goal: Goal::Year(1) }; n],
+            width: 100,
+            height: 80,
+        };
+        let lines = [Line::Space(1), covers(3), Line::Space(1), covers(2)];
+        assert_eq!(beside(&lines, (1, 0), Way::Right), Some((1, 1)));
+        assert_eq!(beside(&lines, (1, 2), Way::Right), Some((3, 0)));
+        assert_eq!(beside(&lines, (3, 0), Way::Left), Some((1, 2)));
+        assert_eq!(beside(&lines, (1, 2), Way::Down), Some((3, 1)));
+        assert_eq!(beside(&lines, (3, 1), Way::Up), Some((1, 1)));
+        assert_eq!(beside(&lines, (1, 0), Way::Up), None);
+        assert_eq!(beside(&lines, (3, 1), Way::Down), None);
+    }
 }

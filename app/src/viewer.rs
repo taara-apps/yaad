@@ -12,6 +12,11 @@ use crate::thumbs::{Slot, Thumbs, large};
 use crate::ui::{Space, Ui, clear};
 use crate::wrap::Wrap;
 
+/// Enough for a photo as large as the window.
+const SCREEN: u32 = 2560;
+/// Enough to read small print, and not more than graphics cards can take.
+const FINEST: u32 = 8192;
+
 pub struct Viewer {
     pub root: gtk::Box,
     side: gtk::Box,
@@ -27,6 +32,12 @@ pub struct Viewer {
     panel_scroll: gtk::ScrolledWindow,
     heart: gtk::Button,
     info: gtk::Button,
+    delete: gtk::Button,
+    restore: gtk::Button,
+    /// It shows photos that are in Trash.
+    bin: Cell<bool>,
+    /// The long side of what is shown, in pixels.
+    fine: Cell<u32>,
     ui: RefCell<Weak<Ui>>,
     thumbs: Rc<Thumbs>,
     list: RefCell<Vec<i64>>,
@@ -56,7 +67,8 @@ impl Viewer {
         let bar = gtk::Box::builder().spacing(4).margin_top(8).margin_bottom(8).margin_start(8).margin_end(8).build();
         bar.append(&close);
         bar.append(&names);
-        for b in [&heart, &delete, &info] {
+        let restore = gtk::Button::builder().label("Restore").valign(gtk::Align::Center).build();
+        for b in [&restore, &heart, &delete, &info] {
             bar.append(b);
         }
 
@@ -79,7 +91,7 @@ impl Viewer {
             photo.add_overlay(b);
         }
         let (out, closer) = (icon("yaad-minus-symbolic", "Zoom Out (Ctrl+−)"), icon("yaad-add-symbolic", "Zoom In (Ctrl++)"));
-        let percent = gtk::Label::new(Some("100%"));
+        let percent = gtk::Label::new(Some("Fit"));
         let zooms = gtk::Box::builder()
             .css_classes(["zoom"])
             .halign(gtk::Align::End)
@@ -118,7 +130,9 @@ impl Viewer {
 
         let me = Rc::new(Viewer {
             root, side, title, sub, slot, sight, percent,
-            zoom: Cell::new(1.0), film, film_scroll, panel, panel_scroll, heart, info,
+            zoom: Cell::new(1.0), film, film_scroll, panel, panel_scroll, heart, info, delete, restore,
+            bin: Cell::default(),
+            fine: Cell::default(),
             ui: RefCell::default(),
             thumbs,
             list: RefCell::default(),
@@ -133,13 +147,14 @@ impl Viewer {
                 }
             });
         };
-        on(&close, |v| v.close());
+        on(&close, |v| v.leave());
         on(&out, |v| v.zoom_by(-0.5));
         on(&closer, |v| v.zoom_by(0.5));
         on(&back, |v| v.step(-1));
         on(&next, |v| v.step(1));
         on(&me.heart, |v| v.favourite());
-        on(&delete, |v| v.delete());
+        on(&me.delete, |v| v.delete());
+        on(&me.restore, |v| v.restore());
         on(&me.info, |v| v.details());
         let twice = gtk::GestureClick::new();
         let weak = Rc::downgrade(&me);
@@ -176,7 +191,7 @@ impl Viewer {
                 return glib::Propagation::Proceed;
             }
             match key {
-                Key::Escape => v.close(),
+                Key::Escape => v.leave(),
                 Key::Left => v.step(-1),
                 Key::Right => v.step(1),
                 Key::f | Key::F => v.favourite(),
@@ -221,10 +236,21 @@ impl Viewer {
 
     /// 1 is the whole photo. The middle stays in the middle.
     fn zoom_to(&self, to: f64) {
-        let to = to.clamp(1.0, 5.0);
-        let by = to / self.zoom.replace(to);
-        self.percent.set_text(&format!("{}%", (to * 100.0).round()));
         let (w, h) = (f64::from(self.sight.width()), f64::from(self.sight.height()));
+        // 100% is one pixel of the photo on one pixel of the screen.
+        let (wide, tall) = self.now.get().and_then(|id| {
+            let ui = self.ui()?;
+            let state = ui.state.borrow();
+            let f = &state.get(id)?.photo.file;
+            Some((f64::from(f.width.max(1)), f64::from(f.height.max(1))))
+        }).unwrap_or((1.0, 1.0));
+        let whole = (w / wide).min(h / tall).max(0.0001) * f64::from(self.sight.scale_factor());
+        let to = to.clamp(1.0, (1.0 / whole).max(5.0));
+        let by = to / self.zoom.replace(to);
+        self.percent.set_text(&if to > 1.0 { format!("{}%", (to * whole * 100.0).round()) } else { "Fit".into() });
+        if to > 1.0 {
+            self.load(FINEST);
+        }
         if to > 1.0 {
             self.slot.picture.set_size_request((w * to) as i32, (h * to) as i32);
         } else {
@@ -239,9 +265,28 @@ impl Viewer {
 
     pub fn open(self: &Rc<Self>, id: i64, list: Vec<i64>) {
         self.list.replace(list);
+        let bin = self.ui().is_some_and(|ui| ui.state.borrow().get(id).is_some_and(|i| i.photo.trashed.is_some()));
+        self.bin.set(bin);
+        self.restore.set_visible(bin);
+        self.heart.set_visible(!bin);
+        self.delete.set_visible(!bin);
         self.root.set_visible(true);
         self.show(id);
         self.root.grab_focus();
+    }
+
+    /// Close, and go on in the grid where the photo is.
+    fn leave(&self) {
+        let last = self.now.get();
+        self.close();
+        if let (Some(ui), Some(id)) = (self.ui(), last) {
+            ui.grid.focus(id);
+        }
+    }
+
+    /// After a dialog. False when there is nothing to have keys for.
+    pub fn take_keys(&self) -> bool {
+        self.root.is_visible() && self.root.grab_focus()
     }
 
     pub fn close(&self) {
@@ -258,15 +303,21 @@ impl Viewer {
     }
 
     fn favourite(self: &Rc<Self>) {
-        if let (Some(ui), Some(id)) = (self.ui(), self.now.get()) {
+        if let (Some(ui), Some(id), false) = (self.ui(), self.now.get(), self.bin.get()) {
             ui.favourite(id);
         }
     }
 
     fn delete(self: &Rc<Self>) {
-        if let (Some(ui), Some(id)) = (self.ui(), self.now.get()) {
+        if let (Some(ui), Some(id), false) = (self.ui(), self.now.get(), self.bin.get()) {
             // `refresh` moves on to the next photo.
             ui.trash(vec![id]);
+        }
+    }
+
+    fn restore(self: &Rc<Self>) {
+        if let (Some(ui), Some(id)) = (self.ui(), self.now.get()) {
+            ui.restore(vec![id]);
         }
     }
 
@@ -283,7 +334,7 @@ impl Viewer {
     /// The library changed: the photo may have, too, or be gone.
     pub fn refresh(self: &Rc<Self>) {
         let (Some(ui), Some(id)) = (self.ui(), self.now.get()) else { return };
-        let here = |id: i64| ui.state.borrow().get(id).is_some_and(|i| i.photo.trashed.is_none());
+        let here = |id: i64| ui.state.borrow().get(id).is_some_and(|i| i.photo.trashed.is_some() == self.bin.get());
         let old = self.list.borrow().clone();
         let at = old.iter().position(|i| *i == id).unwrap_or(0);
         let next = old[at..].iter().chain(old[..at].iter().rev()).copied().find(|i| here(*i));
@@ -303,25 +354,39 @@ impl Viewer {
     fn show(self: &Rc<Self>, id: i64) {
         let Some(ui) = self.ui() else { return };
         let Some(item) = ui.state.borrow().get(id).cloned() else { return };
-        let start = std::time::Instant::now();
         self.now.set(Some(id));
+        self.fine.set(0);
         self.zoom_to(1.0);
         // The small copy is there at once; the large one takes a moment.
         self.thumbs.show(&self.slot, &item.key, (0, 0));
         self.slot.picture.set_alternative_text(Some(&item.says()));
-        let (me, path) = (Rc::downgrade(self), item.key.0.clone());
-        glib::spawn_future_local(async move {
-            let texture = large(path).await;
-            if let (Some(me), Some(t)) = (me.upgrade(), texture)
-                && me.now.get() == Some(id)
-            {
-                me.thumbs.done(&me.slot);
-                me.slot.picture.set_paintable(Some(&t));
-                crate::times::say("open", start);
-            }
-        });
+        self.load(SCREEN);
         self.tell(&ui, &item);
         self.strip(&ui, id);
+    }
+
+    /// The photo itself, with this many pixels on its long side.
+    fn load(&self, side: u32) {
+        let (Some(ui), Some(id)) = (self.ui(), self.now.get()) else { return };
+        let Some((key, long)) = ui.state.borrow().get(id).map(|i| (i.key.clone(), i.photo.file.width.max(i.photo.file.height))) else { return };
+        // All of it is there already, or on its way.
+        if self.fine.get() >= side.min(long) && self.fine.get() > 0 {
+            return;
+        }
+        self.fine.set(side.min(long));
+        let start = std::time::Instant::now();
+        glib::spawn_future_local(async move {
+            let texture = large(key.0, side).await;
+            let v = &ui.viewer;
+            // A finer one may have been asked for since.
+            if let Some(t) = texture.filter(|_| v.now.get() == Some(id) && v.fine.get() == side.min(long)) {
+                v.thumbs.done(&v.slot);
+                v.slot.picture.set_paintable(Some(&t));
+                if side == SCREEN {
+                    crate::times::say("open", start);
+                }
+            }
+        });
     }
 
     fn strip(self: &Rc<Self>, ui: &Rc<Ui>, id: i64) {
@@ -404,7 +469,8 @@ impl Viewer {
             b.append(&flow);
         }
         // Albums it is in, and a way into more.
-        let b = section("Albums");
+        let b = section(if self.bin.get() { "" } else { "Albums" });
+        b.set_visible(!self.bin.get());
         let flow = Wrap::new(0);
         {
             let state = ui.state.borrow();

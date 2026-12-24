@@ -3019,6 +3019,7 @@ dependencies = [
  "notify",
  "serde",
  "serde_json",
+ "tempfile",
  "yaad-layout",
  "yaad-library",
  "yaad-models",

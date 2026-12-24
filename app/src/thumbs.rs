@@ -201,11 +201,11 @@ fn to_texture(img: yaad_thumb::Pixels) -> gdk::MemoryTexture {
     gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8, &bytes, w as usize * 3)
 }
 
-/// A photo as large as a screen needs it, decoded on another thread.
-pub async fn large(path: String) -> Option<gdk::MemoryTexture> {
+/// A photo with this many pixels on its long side, decoded on another thread.
+pub async fn large(path: String, side: u32) -> Option<gdk::MemoryTexture> {
     let (send, done) = async_channel::bounded(1);
     std::thread::spawn(move || {
-        let texture = yaad_thumb::make(path.as_ref(), 2560).ok().map(to_texture);
+        let texture = yaad_thumb::make(path.as_ref(), side).ok().map(to_texture);
         let _ = send.send_blocking(texture);
     });
     done.recv().await.ok().flatten()
