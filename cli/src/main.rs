@@ -15,6 +15,9 @@ const HELP: &str = "Yaad's bricks, one at a time.
   yaad-brick query WORDS…           how a search is understood
   yaad-brick model check FOLDER     is this a model Yaad can use? (runs nothing)
   yaad-brick model try FOLDER PHOTO what the model says about a photo
+  yaad-brick faces YUNET NET LIMIT PHOTO…   who is in them; NET is AuraFace, or SFace
+                                    if its file is called so, and LIMIT how
+                                    alike two faces must be, 0 to 1
   yaad-brick update                 is there a newer Yaad? (asks github.com)
 ";
 
@@ -102,6 +105,9 @@ fn run(args: &[&str]) -> Result<(), String> {
             let p = pack(folder)?;
             println!("{} ({})\ndoes\t{:?}\nprogram\t{}", p.name, p.id, p.does, p.is_program());
         }
+        ["faces", yunet, net, limit, photos @ ..] if !photos.is_empty() => {
+            faces(yunet, net, limit.parse().map_err(|_| "LIMIT is a number, such as 0.4")?, photos)?;
+        }
         ["model", "try", folder, photo] => {
             let mut s = yaad_models::Session::open(&pack(folder)?)?;
             // The model gets what the app would give it.
@@ -115,6 +121,48 @@ fn run(args: &[&str]) -> Result<(), String> {
         _ => {
             print!("{HELP}");
         }
+    }
+    Ok(())
+}
+
+/// Prints a line for each face: the person's number, the photo, where it is.
+fn faces(yunet: &str, net: &str, limit: f32, photos: &[&str]) -> Result<(), String> {
+    use yaad_faces::{Known, Picture, Sheet};
+    let mut find = yaad_models::Net::open(Path::new(yunet))?;
+    let mut found = Vec::new();
+    for (n, photo) in photos.iter().enumerate() {
+        let img = match make(photo, 1280) {
+            Ok(img) => img,
+            Err(e) => {
+                eprintln!("{photo}: {e}");
+                continue;
+            }
+        };
+        // Large faces are easier to see in a small picture.
+        let small = yaad_thumb::fit(img.clone(), 640);
+        let mut all = Vec::new();
+        for i in [&img, &small] {
+            let p = Picture { rgb: i.as_raw(), width: i.width() as usize, height: i.height() as usize };
+            let sheet = Sheet::of(p);
+            let out = find.run([1, 3, sheet.height, sheet.width], sheet.numbers(p))?;
+            let faces = sheet.faces(|name| out.iter().find(|o| o.0 == name).map(|o| &o.1[..]))?;
+            all.extend(faces.iter().map(|f| f.scaled(img.width() as f32 / i.width() as f32)));
+        }
+        let p = Picture { rgb: img.as_raw(), width: img.width() as usize, height: img.height() as usize };
+        found.extend(yaad_faces::once(all).into_iter().map(|f| (n, yaad_faces::cut(p, &f.points), f)));
+    }
+    drop(find);
+    let kind = if net.contains("sface") { yaad_faces::Kind::SFace } else { yaad_faces::Kind::AuraFace };
+    let mut net = yaad_models::Net::open(Path::new(net))?;
+    let mut numbers = Vec::new();
+    for (_, cut, _) in &found {
+        let out = net.run([1, 3, yaad_faces::CUT, yaad_faces::CUT], kind.numbers(cut))?;
+        numbers.push(yaad_faces::unit(out.into_iter().next().ok_or("The network said nothing.")?.1));
+    }
+    let known: Vec<_> =
+        found.iter().zip(&numbers).map(|(f, n)| Known { photo: f.0 as i64, numbers: n, person: None }).collect();
+    for ((n, _, f), who) in found.iter().zip(yaad_faces::group(&known, limit)) {
+        println!("{who}\t{}\t{:.0} × {:.0} at {:.0}, {:.0}\t{:.2}", photos[*n], f.width, f.height, f.x, f.y, f.sure);
     }
     Ok(())
 }

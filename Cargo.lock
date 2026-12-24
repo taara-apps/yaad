@@ -3743,6 +3743,7 @@ dependencies = [
 name = "yaad-cli"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "yaad-faces",
  "yaad-layout",
  "yaad-models",
  "yaad-query",
@@ -3752,6 +3753,10 @@ dependencies = [
  "yaad-tidy",
  "yaad-update",
 ]
+
+[[package]]
+name = "yaad-faces"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "yaad-layout"

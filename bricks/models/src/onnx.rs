@@ -13,66 +13,81 @@ use tract_onnx::prelude::*;
 use crate::{Answer, Layout, Onnx, Output};
 
 pub struct Model {
-    plan: Plan,
+    net: Net,
     labels: Vec<String>,
     how: Onnx,
 }
 
-enum Plan {
-    Runtime(ort::session::Session),
-    Tract(Arc<TypedRunnableModel>),
+/// A network in an `.onnx` file.
+pub struct Net {
+    file: PathBuf,
+    plan: Plan,
 }
 
-impl Plan {
-    fn load(how: &Onnx) -> Result<Plan, String> {
+enum Plan {
+    Runtime(ort::session::Session),
+    /// It's made for one shape of the input, so the last one is kept.
+    Tract(Option<([usize; 4], Arc<TypedRunnableModel>)>),
+}
+
+impl Net {
+    pub fn open(file: &Path) -> Result<Net, String> {
+        if !file.is_file() {
+            return Err(format!("{} isn't there", file.display()));
+        }
+        let mut plan = Plan::Tract(None);
         if let Some((env, name)) = runtime() {
-            match runtime_plan(env, &how.file) {
-                Ok(s) => return Ok(Plan::Runtime(s)),
-                Err(e) => eprintln!(
-                    "yaad: ONNX Runtime {name} can't use {}: {e}",
-                    how.file.display()
-                ),
+            match runtime_plan(env, file) {
+                Ok(s) => plan = Plan::Runtime(s),
+                Err(e) => eprintln!("yaad: {name} can't use {}: {e}", file.display()),
             }
         }
-        tract_onnx::onnx()
-            .model_for_path(&how.file)
-            .and_then(|m| m.with_input_fact(0, f32::fact(shape(how)).into()))
-            .and_then(|m| m.into_optimized())
-            .and_then(|m| m.into_runnable())
-            .map(Plan::Tract)
-            .map_err(|e| format!("The ONNX file can't be used: {e:#}"))
+        Ok(Net { file: file.to_owned(), plan })
     }
 
-    /// The model's first answer.
-    fn run(&mut self, shape: [usize; 4], numbers: Vec<f32>) -> Result<Vec<f32>, String> {
-        const NOTHING: &str = "The model said nothing.";
-        match self {
-            Plan::Runtime(s) => {
-                let input =
-                    ort::value::Tensor::from_array((shape, numbers)).map_err(|e| e.to_string())?;
-                let out = s.run(ort::inputs![input]).map_err(|e| e.to_string())?;
-                let first = out.values().next().ok_or(NOTHING)?;
-                Ok(first
-                    .try_extract_tensor::<f32>()
-                    .map_err(|e| e.to_string())?
-                    .1
-                    .to_vec())
-            }
-            Plan::Tract(plan) => {
-                let input = Tensor::from_shape(&shape, &numbers).map_err(|e| format!("{e:#}"))?;
-                let out = plan
-                    .run(tvec!(input.into()))
-                    .map_err(|e| format!("{e:#}"))?;
-                let first = out.first().ok_or(NOTHING)?;
-                Ok(first
-                    .to_plain_array_view::<f32>()
-                    .map_err(|e| format!("{e:#}"))?
-                    .iter()
-                    .copied()
-                    .collect())
+    /// What does the work, for a person to read.
+    pub fn engine(&self) -> &'static str {
+        match self.plan {
+            Plan::Runtime(_) => runtime().map_or("", |r| &r.1),
+            Plan::Tract(_) => "tract",
+        }
+    }
+
+    /// Every output, with its name.
+    pub fn run(&mut self, shape: [usize; 4], numbers: Vec<f32>) -> Result<Vec<(String, Vec<f32>)>, String> {
+        match &mut self.plan {
+            Plan::Runtime(s) => ask_runtime(s, shape, numbers).map_err(|e| e.to_string()),
+            Plan::Tract(kept) => {
+                ask_tract(kept, &self.file, shape, &numbers).map_err(|e| format!("The ONNX file can't be used: {e:#}"))
             }
         }
     }
+}
+
+fn ask_runtime(
+    s: &mut ort::session::Session,
+    shape: [usize; 4],
+    numbers: Vec<f32>,
+) -> ort::Result<Vec<(String, Vec<f32>)>> {
+    let out = s.run(ort::inputs![ort::value::Tensor::from_array((shape, numbers))?])?;
+    out.iter().map(|(name, v)| Ok((name.to_owned(), v.try_extract_tensor::<f32>()?.1.to_vec()))).collect()
+}
+
+fn ask_tract(
+    kept: &mut Option<([usize; 4], Arc<TypedRunnableModel>)>,
+    file: &Path,
+    shape: [usize; 4],
+    numbers: &[f32],
+) -> TractResult<Vec<(String, Vec<f32>)>> {
+    if kept.as_ref().is_none_or(|k| k.0 != shape) {
+        let model = tract_onnx::onnx().with_ignore_output_shapes(true).with_ignore_value_info(true).model_for_path(file)?.with_input_fact(0, f32::fact(shape).into())?;
+        *kept = Some((shape, model.into_optimized()?.into_runnable()?));
+    }
+    let plan = &kept.as_ref().expect("it was just made").1;
+    let out = plan.run(tvec!(Tensor::from_shape(&shape, numbers)?.into()))?;
+    let model = plan.model();
+    let names = model.output_outlets()?.iter().map(|o| model.outlet_label(*o).unwrap_or(&model.node(o.node).name));
+    names.zip(&out).map(|(n, t)| Ok((n.to_owned(), t.to_plain_array_view::<f32>()?.iter().copied().collect()))).collect()
 }
 
 fn runtime_plan(env: &Environment, file: &Path) -> Result<ort::session::Session, String> {
@@ -160,17 +175,14 @@ impl Model {
             .map(|l| l.trim().to_owned())
             .collect();
         Ok(Model {
-            plan: Plan::load(how)?,
+            net: Net::open(&how.file)?,
             labels,
             how: how.clone(),
         })
     }
 
     pub fn engine(&self) -> &'static str {
-        match self.plan {
-            Plan::Runtime(_) => runtime().map_or("", |r| &r.1),
-            Plan::Tract(_) => "tract",
-        }
+        self.net.engine()
     }
 
     pub fn look(&mut self, photo: &Path) -> Result<Answer, String> {
@@ -190,7 +202,8 @@ impl Model {
                 .collect(),
             Layout::Nhwc => numbers,
         };
-        let scores = self.plan.run(shape(how), numbers)?;
+        let out = self.net.run(shape(how), numbers)?;
+        let scores = out.into_iter().next().ok_or("The model said nothing.")?.1;
         if scores.len() != self.labels.len() {
             return Err(format!(
                 "The model has {} answers, but there are {} labels.",

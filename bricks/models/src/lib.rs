@@ -15,6 +15,8 @@ use serde::Deserialize;
 
 #[cfg(feature = "onnx")]
 mod onnx;
+#[cfg(feature = "onnx")]
+pub use onnx::Net;
 mod program;
 mod server;
 
