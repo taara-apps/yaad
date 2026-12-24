@@ -40,6 +40,12 @@ pub struct Photo {
     pub labels: Vec<Label>,
     /// What the place is called, if somebody has looked: see `set_spots`.
     pub spot: String,
+    /// How blurry it is, once somebody has measured it: see `set_blur`.
+    pub blur: Option<f64>,
+    /// When a person last opened it, in Unix seconds.
+    pub opened: Option<i64>,
+    /// A person said that it isn't one to clean up.
+    pub kept: bool,
 }
 
 /// What a person says about a photo, in place of what the file does.
@@ -75,7 +81,7 @@ pub struct Library {
 }
 
 /// Each step brings the file from the version before it to the next.
-const STEPS: [&str; 5] = ["
+const STEPS: [&str; 7] = ["
 CREATE TABLE photos (
   id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, size INTEGER NOT NULL,
   modified INTEGER NOT NULL, taken TEXT NOT NULL, width INTEGER NOT NULL,
@@ -130,6 +136,12 @@ ALTER TABLE photos ADD COLUMN spot TEXT;
 ALTER TABLE photos ADD COLUMN own_taken TEXT;
 ALTER TABLE photos ADD COLUMN own_lat REAL;
 ALTER TABLE photos ADD COLUMN own_lon REAL;
+", "
+ALTER TABLE people ADD COLUMN birthday TEXT;
+", "
+ALTER TABLE photos ADD COLUMN blur REAL;
+ALTER TABLE photos ADD COLUMN opened INTEGER;
+ALTER TABLE photos ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;
 "];
 
 /// A face in a photo.
@@ -246,7 +258,7 @@ impl Library {
             if let Some((id, ..)) = changed {
                 tx.execute("DELETE FROM labels WHERE photo = ?", [id])?;
                 tx.execute("DELETE FROM seen WHERE photo = ?", [id])?;
-                tx.execute("UPDATE photos SET hash = NULL, spot = NULL WHERE id = ?", [id])?;
+                tx.execute("UPDATE photos SET hash = NULL, spot = NULL, blur = NULL, kept = 0 WHERE id = ?", [id])?;
             }
             tx.execute(
                 "INSERT INTO photos (path, size, modified, taken, width, height, lat, lon, camera, exposure, length, added)
@@ -310,7 +322,7 @@ impl Library {
             .prepare(
                 "SELECT id, path, size, modified, coalesce(own_taken, taken) AS day, width, height,
                  coalesce(own_lat, lat), coalesce(own_lon, lon), camera, exposure,
-                 favourite, trashed, hash, sharpness, added, length, spot FROM photos WHERE NOT missing
+                 favourite, trashed, hash, sharpness, added, length, spot, blur, opened, kept FROM photos WHERE NOT missing
                  ORDER BY day DESC, id DESC",
             )?
             .query_map([], |r| {
@@ -337,6 +349,9 @@ impl Library {
                     sharpness: r.get(14)?,
                     labels: labels.remove(&id).unwrap_or_default(),
                     spot: r.get::<_, Option<String>>(17)?.unwrap_or_default(),
+                    blur: r.get(18)?,
+                    opened: r.get(19)?,
+                    kept: r.get(20)?,
                 })
             })?
             .collect()
@@ -492,6 +507,27 @@ impl Library {
         self.db.pragma_update(None, "synchronous", "NORMAL")
     }
 
+    /// Between 0 and 1, or less than 0 for a photo that doesn't tell.
+    pub fn set_blur(&mut self, all: &[(i64, f64)]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (id, blur) in all {
+            tx.execute("UPDATE photos SET blur = ? WHERE id = ?", params![blur, id])?;
+        }
+        tx.commit()
+    }
+
+    pub fn set_opened(&self, id: i64, when: i64) -> Result<()> {
+        self.db.execute("UPDATE photos SET opened = ? WHERE id = ?", [when, id]).map(drop)
+    }
+
+    pub fn set_kept(&mut self, ids: &[i64], kept: bool) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for id in ids {
+            tx.execute("UPDATE photos SET kept = ? WHERE id = ?", params![kept, id])?;
+        }
+        tx.commit()
+    }
+
     /// How a photo looks (`tidy`): kept apart from what models say.
     pub fn set_look(&mut self, id: i64, hash: u64, sharpness: f64, colours: &[&str]) -> Result<()> {
         let tx = self.db.transaction()?;
@@ -617,6 +653,15 @@ impl Library {
     /// Everybody who has a name: number and name, in the order of the names.
     pub fn people(&self) -> Result<Vec<(i64, String)>> {
         self.db.prepare("SELECT id, name FROM people ORDER BY name")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+    }
+
+    /// The birthdays that are known, as `1990-12-23`.
+    pub fn birthdays(&self) -> Result<Vec<(i64, String)>> {
+        self.db.prepare("SELECT id, birthday FROM people WHERE birthday IS NOT NULL")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+    }
+
+    pub fn set_birthday(&mut self, person: i64, day: Option<&str>) -> Result<()> {
+        self.db.execute("UPDATE people SET birthday = ? WHERE id = ?", params![day, person]).map(drop)
     }
 
     /// All that one network knows of the faces, to put them in groups.
@@ -861,6 +906,22 @@ mod tests {
     }
 
     #[test]
+    fn remembers_what_to_clean_up() {
+        let mut l = Library::open(Path::new(":memory:")).unwrap();
+        l.put(&[New { path: "/a.jpg".into(), size: 1, ..New::default() }]).unwrap();
+        let id = l.photos().unwrap()[0].id;
+        l.set_blur(&[(id, 0.5)]).unwrap();
+        l.set_kept(&[id], true).unwrap();
+        l.set_opened(id, 7).unwrap();
+        let p = &l.photos().unwrap()[0];
+        assert_eq!((p.blur, p.kept, p.opened), (Some(0.5), true, Some(7)));
+        // Somebody has changed the picture.
+        l.put(&[New { path: "/a.jpg".into(), size: 2, ..New::default() }]).unwrap();
+        let p = &l.photos().unwrap()[0];
+        assert_eq!((p.blur, p.kept, p.opened), (None, false, Some(7)));
+    }
+
+    #[test]
     fn a_changed_photo_is_looked_at_again() {
         let mut l = two();
         l.moved(&[("/a".into(), "/new/a".into())]).unwrap();
@@ -955,7 +1016,12 @@ mod tests {
         assert!(l.people().unwrap().is_empty());
         l.name(&[1], "Asha").unwrap();
         l.put_back(&was[1..2], asha).unwrap();
-        l.rename(l.people().unwrap()[0].0, "Asha K").unwrap();
+        let asha = l.people().unwrap()[0].0;
+        l.set_birthday(asha, Some("1990-12-23")).unwrap();
+        l.rename(asha, "Asha K").unwrap();
+        assert_eq!(l.birthdays().unwrap(), [(asha, "1990-12-23".into())]);
+        l.set_birthday(asha, None).unwrap();
+        assert!(l.birthdays().unwrap().is_empty());
         assert_eq!(names(&l), ["Asha K"]);
         l.set_trashed(&[1], Some(1)).unwrap();
         assert_eq!(l.faces().unwrap().len(), 1);
