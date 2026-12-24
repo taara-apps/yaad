@@ -64,7 +64,7 @@ pub struct Library {
 }
 
 /// Each step brings the file from the version before it to the next.
-const STEPS: [&str; 1] = ["
+const STEPS: [&str; 2] = ["
 CREATE TABLE photos (
   id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, size INTEGER NOT NULL,
   modified INTEGER NOT NULL, taken TEXT NOT NULL, width INTEGER NOT NULL,
@@ -86,7 +86,67 @@ CREATE INDEX labels_photo ON labels (photo, source);
 CREATE TABLE seen (
   photo INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
   source TEXT NOT NULL, PRIMARY KEY (photo, source)) WITHOUT ROWID;
+", "
+CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+CREATE TABLE faces (
+  id INTEGER PRIMARY KEY, photo INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
+  source TEXT NOT NULL, x REAL NOT NULL, y REAL NOT NULL, width REAL NOT NULL,
+  height REAL NOT NULL, sure REAL NOT NULL, numbers BLOB NOT NULL,
+  person INTEGER REFERENCES people ON DELETE SET NULL,
+  guess INTEGER NOT NULL DEFAULT 0, grp INTEGER);
+CREATE INDEX faces_photo ON faces (photo);
+CREATE INDEX faces_person ON faces (person);
+CREATE TABLE apart (
+  face INTEGER NOT NULL REFERENCES faces ON DELETE CASCADE,
+  person INTEGER NOT NULL REFERENCES people ON DELETE CASCADE,
+  sure INTEGER NOT NULL, PRIMARY KEY (face, person)) WITHOUT ROWID;
+CREATE INDEX apart_person ON apart (person);
+CREATE TABLE asks (
+  grp INTEGER PRIMARY KEY, person INTEGER NOT NULL REFERENCES people ON DELETE CASCADE,
+  likeness REAL NOT NULL);
 "];
+
+/// A face in a photo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Face {
+    pub id: i64,
+    pub photo: i64,
+    /// Left, top, width and height, as parts of the photo's.
+    pub place: [f64; 4],
+    pub sure: f64,
+    /// Who it is, if somebody said so.
+    pub person: Option<i64>,
+    /// Which faces it belongs with, if nobody said who it is.
+    pub group: Option<i64>,
+}
+
+/// A face that was just found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Found {
+    pub place: [f64; 4],
+    pub sure: f64,
+    /// What a network says about it.
+    pub numbers: Vec<f32>,
+}
+
+/// What is needed to say which faces are of one person.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Likeness {
+    pub face: Face,
+    pub numbers: Vec<f32>,
+    /// People it isn't.
+    pub not: Vec<i64>,
+    /// People it was asked about, without an answer.
+    pub unsure: Vec<i64>,
+}
+
+/// "Is this group also this person?"
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ask {
+    pub group: i64,
+    pub person: i64,
+    pub likeness: f64,
+}
 
 impl Library {
     pub fn open(path: &Path) -> Result<Library> {
@@ -191,6 +251,14 @@ impl Library {
         let mut rows = s.query([])?;
         while let Some(r) = rows.next()? {
             let l = Label { kind: r.get(1)?, value: r.get(2)?, source: r.get(3)? };
+            labels.entry(r.get(0)?).or_default().push(l);
+        }
+        let mut s = self.db.prepare(
+            "SELECT DISTINCT photo, name FROM faces JOIN people ON people.id = person ORDER BY photo, x",
+        )?;
+        let mut rows = s.query([])?;
+        while let Some(r) = rows.next()? {
+            let l = Label { kind: "person".into(), value: r.get(1)?, source: String::new() };
             labels.entry(r.get(0)?).or_default().push(l);
         }
         self.db
@@ -372,6 +440,194 @@ impl Library {
             .collect()
     }
 
+    // ---------------------------------------------------------- people
+
+    /// The faces in a photo, in place of those that were known. One in the
+    /// same place keeps its name, whichever network found it.
+    pub fn set_faces(&mut self, photo: i64, source: &str, found: &[Found]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let old = read_faces(&tx, "WHERE photo = ?", [photo])?;
+        let mut kept = HashSet::new();
+        for f in found {
+            let blob: Vec<u8> = f.numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
+            let same = old
+                .iter()
+                .filter(|o| !kept.contains(&o.id))
+                .map(|o| (o.id, shared(&o.place, &f.place)))
+                .filter(|o| o.1 > 0.4)
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            let [x, y, w, h] = f.place;
+            if let Some((id, _)) = same {
+                kept.insert(id);
+                tx.execute(
+                    "UPDATE faces SET source = ?, x = ?, y = ?, width = ?, height = ?, sure = ?, numbers = ?, grp = NULL WHERE id = ?",
+                    params![source, x, y, w, h, f.sure, blob, id],
+                )?;
+            } else {
+                tx.execute(
+                    "INSERT INTO faces (photo, source, x, y, width, height, sure, numbers) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![photo, source, x, y, w, h, f.sure, blob],
+                )?;
+            }
+        }
+        // Those without a place are what somebody said, not what was found.
+        for o in old.iter().filter(|o| !kept.contains(&o.id) && o.place[2] > 0.0) {
+            tx.execute("DELETE FROM faces WHERE id = ?", [o.id])?;
+        }
+        tx.execute("INSERT OR IGNORE INTO seen (photo, source) VALUES (?, ?)", params![photo, source])?;
+        tx.commit()
+    }
+
+    /// Every face in the photos that are there and not in Trash.
+    pub fn faces(&self) -> Result<Vec<Face>> {
+        read_faces(&self.db, "WHERE photo IN (SELECT id FROM photos WHERE NOT missing AND trashed IS NULL)", [])
+    }
+
+    /// Everybody who has a name: number and name, in the order of the names.
+    pub fn people(&self) -> Result<Vec<(i64, String)>> {
+        self.db.prepare("SELECT id, name FROM people ORDER BY name")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+    }
+
+    /// All that one network knows of the faces, to put them in groups.
+    pub fn likeness(&self, source: &str) -> Result<Vec<Likeness>> {
+        let mut apart: HashMap<i64, [Vec<i64>; 2]> = HashMap::new();
+        let mut s = self.db.prepare("SELECT face, person, sure FROM apart")?;
+        let mut rows = s.query([])?;
+        while let Some(r) = rows.next()? {
+            apart.entry(r.get(0)?).or_default()[usize::from(r.get::<_, bool>(2)?)].push(r.get(1)?);
+        }
+        let mut numbers: HashMap<i64, Vec<f32>> = self
+            .db
+            .prepare("SELECT id, numbers FROM faces WHERE source = ?")?
+            .query_map([source], |r| {
+                let blob: Vec<u8> = r.get(1)?;
+                let each = blob.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                Ok((r.get(0)?, each.collect()))
+            })?
+            .collect::<Result<_>>()?;
+        let all = self.faces()?.into_iter().filter_map(|face| {
+            let numbers = numbers.remove(&face.id)?;
+            let [unsure, not] = apart.remove(&face.id).unwrap_or_default();
+            Some(Likeness { face, numbers, not, unsure })
+        });
+        Ok(all.collect())
+    }
+
+    /// Take back who joined a person by [`Library::set_groups`]. What
+    /// somebody said stays.
+    pub fn doubt(&mut self) -> Result<()> {
+        self.db.execute("UPDATE faces SET person = NULL, guess = 0 WHERE guess", []).map(drop)
+    }
+
+    /// Which faces belong together (`None`: not worth showing), who joined a
+    /// person, and what to ask about it.
+    pub fn set_groups(&mut self, groups: &[(i64, Option<i64>)], joined: &[(i64, i64)], asks: &[Ask]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (face, group) in groups {
+            tx.execute("UPDATE faces SET grp = ? WHERE id = ? AND person IS NULL AND grp IS NOT ?1", params![group, face])?;
+        }
+        for (face, person) in joined {
+            // Somebody may have named it meanwhile.
+            tx.execute(
+                "UPDATE faces SET person = ?1, guess = 1, grp = NULL WHERE id = ?2 AND person IS NULL
+                 AND EXISTS (SELECT 1 FROM people WHERE id = ?1)
+                 AND NOT EXISTS (SELECT 1 FROM apart WHERE face = ?2 AND person = ?1 AND sure)",
+                [person, face],
+            )?;
+        }
+        tx.execute("DELETE FROM asks", [])?;
+        for a in asks {
+            tx.execute(
+                "INSERT OR IGNORE INTO asks (grp, person, likeness)
+                 SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM people WHERE id = ?2) AND EXISTS (SELECT 1 FROM faces WHERE grp = ?1)",
+                params![a.group, a.person, a.likeness],
+            )?;
+        }
+        tx.commit()
+    }
+
+    /// The questions, the likeliest first.
+    pub fn asks(&self) -> Result<Vec<Ask>> {
+        self.db
+            .prepare("SELECT grp, person, likeness FROM asks ORDER BY likeness DESC, grp")?
+            .query_map([], |r| Ok(Ask { group: r.get(0)?, person: r.get(1)?, likeness: r.get(2)? }))?
+            .collect()
+    }
+
+    /// These faces are of the person with this name, who may be new. Gives
+    /// the person's number.
+    pub fn name(&mut self, faces: &[i64], name: &str) -> Result<i64> {
+        let tx = self.db.transaction()?;
+        tx.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", [name])?;
+        let person = tx.query_row("SELECT id FROM people WHERE name = ?", [name], |r| r.get(0))?;
+        for f in faces {
+            tx.execute("DELETE FROM asks WHERE grp = (SELECT grp FROM faces WHERE id = ?)", [f])?;
+            tx.execute("UPDATE faces SET person = ?, guess = 0, grp = NULL WHERE id = ?", [person, *f])?;
+            tx.execute("DELETE FROM apart WHERE face = ? AND person = ?", [*f, person])?;
+        }
+        alone(&tx)?;
+        tx.commit()?;
+        Ok(person)
+    }
+
+    /// This person is in the photo, though no face was found. Gives the
+    /// number of a face without a place.
+    pub fn tag(&mut self, photo: i64, name: &str) -> Result<i64> {
+        self.db.execute(
+            "INSERT INTO faces (photo, source, x, y, width, height, sure, numbers) VALUES (?, '', 0, 0, 0, 0, 0, x'')",
+            [photo],
+        )?;
+        let face = self.db.last_insert_rowid();
+        self.name(&[face], name)?;
+        Ok(face)
+    }
+
+    /// These faces are of nobody with a name, and surely not of `person`.
+    /// When it isn't `sure`, only the question isn't asked again.
+    pub fn not(&mut self, faces: &[i64], person: i64, sure: bool) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for f in faces {
+            tx.execute("DELETE FROM asks WHERE grp = (SELECT grp FROM faces WHERE id = ?)", [f])?;
+            if sure {
+                tx.execute("UPDATE faces SET person = NULL WHERE id = ? AND person = ?", [*f, person])?;
+                tx.execute("DELETE FROM faces WHERE id = ? AND source = ''", [f])?;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO apart (face, person, sure) SELECT id, ?2, ?3 FROM faces WHERE id = ?1",
+                params![f, person, sure],
+            )?;
+        }
+        alone(&tx)?;
+        tx.commit()
+    }
+
+    /// Take back what `name` or `not` said about faces.
+    pub fn put_back(&mut self, faces: &[Face], person: i64) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for f in faces {
+            tx.execute("DELETE FROM apart WHERE face = ? AND person = ?", [f.id, person])?;
+            tx.execute(
+                "UPDATE faces SET person = (SELECT id FROM people WHERE id = ?), guess = 0, grp = ? WHERE id = ?",
+                params![f.person, f.group, f.id],
+            )?;
+        }
+        alone(&tx)?;
+        tx.commit()
+    }
+
+    /// Another name for a person. The name has to be free.
+    pub fn rename(&mut self, person: i64, name: &str) -> Result<()> {
+        self.db.execute("UPDATE people SET name = ? WHERE id = ?", params![name, person]).map(drop)
+    }
+
+    /// Forget every face, and all names.
+    pub fn forget_faces(&mut self) -> Result<()> {
+        // Written over, not only marked as free. People expect that here.
+        self.db.pragma_update(None, "secure_delete", true)?;
+        self.db.execute_batch("BEGIN; DELETE FROM asks; DELETE FROM apart; DELETE FROM faces; DELETE FROM people; COMMIT")?;
+        self.db.pragma_update(None, "wal_checkpoint", "TRUNCATE").or(Ok(()))
+    }
+
     /// Forget what one model said, or what all of them did.
     pub fn forget(&mut self, source: Option<&str>) -> Result<()> {
         let tx = self.db.transaction()?;
@@ -383,6 +639,33 @@ impl Library {
         }
         tx.commit()
     }
+}
+
+/// A person without a face is nobody.
+fn alone(tx: &rusqlite::Transaction) -> Result<()> {
+    tx.execute("DELETE FROM people WHERE id NOT IN (SELECT person FROM faces WHERE person IS NOT NULL)", []).map(drop)
+}
+
+fn read_faces(db: &Connection, which: &str, with: impl rusqlite::Params) -> Result<Vec<Face>> {
+    db.prepare(&format!("SELECT id, photo, x, y, width, height, sure, person, grp FROM faces {which} ORDER BY id"))?
+        .query_map(with, |r| {
+            Ok(Face {
+                id: r.get(0)?,
+                photo: r.get(1)?,
+                place: [r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?],
+                sure: r.get(6)?,
+                person: r.get(7)?,
+                group: r.get(8)?,
+            })
+        })?
+        .collect()
+}
+
+/// How much of two places is the same, 0 to 1.
+fn shared(a: &[f64; 4], b: &[f64; 4]) -> f64 {
+    let side = |i: usize| ((a[i] + a[i + 2]).min(b[i] + b[i + 2]) - a[i].max(b[i])).max(0.0);
+    let both = side(0) * side(1);
+    both / (a[2] * a[3] + b[2] * b[3] - both)
 }
 
 #[cfg(test)]
@@ -477,5 +760,78 @@ mod tests {
         l.remove_album(a).unwrap();
         assert!(l.albums().unwrap().is_empty());
         assert_eq!(l.photos().unwrap().len(), 2);
+    }
+
+    fn found(x: f64, n: f32) -> Found {
+        Found { place: [x, 0.1, 0.2, 0.2], sure: 0.9, numbers: vec![n, 0.5] }
+    }
+
+    #[test]
+    fn people() {
+        let mut l = two();
+        l.set_faces(1, "a", &[found(0.1, 1.0), found(0.6, 2.0)]).unwrap();
+        l.set_faces(2, "a", &[found(0.1, 3.0)]).unwrap();
+        assert_eq!(l.unseen("a").unwrap().len(), 0);
+        l.set_groups(&[(1, Some(1)), (3, Some(1)), (2, None)], &[], &[]).unwrap();
+        let asha = l.name(&[1], "Asha").unwrap();
+        let names = |l: &Library| -> Vec<String> {
+            l.photos().unwrap().iter().flat_map(|p| &p.labels).filter(|x| x.kind == "person").map(|x| x.value.clone()).collect()
+        };
+        assert_eq!(names(&l), ["Asha"]);
+        // Another face may be Asha too.
+        l.set_groups(&[(3, Some(3))], &[], &[Ask { group: 3, person: asha, likeness: 0.4 }]).unwrap();
+        assert_eq!(l.asks().unwrap().len(), 1);
+        l.not(&[3], asha, true).unwrap();
+        assert!(l.asks().unwrap().is_empty());
+        assert_eq!(l.likeness("a").unwrap()[2].not, [asha]);
+        l.set_groups(&[], &[(3, asha), (2, asha)], &[]).unwrap();
+        assert_eq!(names(&l), ["Asha"], "3 was said not to be, 1 and 2 are in one photo");
+        assert_eq!(l.faces().unwrap()[1].person, Some(asha));
+
+        // Another network finds the same faces, and one more.
+        l.set_faces(1, "b", &[found(0.62, 9.0), found(0.11, 8.0), found(0.35, 7.0)]).unwrap();
+        let f = l.faces().unwrap();
+        assert_eq!((f.len(), f[0].person, f[1].person, f[3].person), (4, Some(asha), Some(asha), None));
+        assert_eq!(l.likeness("b").unwrap()[0].numbers, [8.0, 0.5]);
+        assert_eq!(l.likeness("a").unwrap().len(), 1);
+
+        // Undo, and the last face takes the person along.
+        let was = l.faces().unwrap();
+        l.not(&[1, 2], asha, true).unwrap();
+        assert!(l.people().unwrap().is_empty());
+        l.name(&[1], "Asha").unwrap();
+        l.put_back(&was[1..2], asha).unwrap();
+        l.rename(l.people().unwrap()[0].0, "Asha K").unwrap();
+        assert_eq!(names(&l), ["Asha K"]);
+        l.set_trashed(&[1], Some(1)).unwrap();
+        assert_eq!(l.faces().unwrap().len(), 1);
+        l.forget_faces().unwrap();
+        assert!(l.people().unwrap().is_empty() && l.likeness("b").unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_older_library_is_brought_up_to_date() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(STEPS[0]).unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        db.execute("INSERT INTO albums (name) VALUES ('Sea')", []).unwrap();
+        db = Library::ready(db).unwrap().db;
+        let l = Library::ready(db).unwrap();
+        assert!(l.faces().unwrap().is_empty() && l.albums().unwrap().len() == 1);
+    }
+
+    #[test]
+    fn a_person_can_be_there_without_a_face() {
+        let mut l = Library::in_memory().unwrap();
+        l.put(&[New { path: "/1".into(), ..New::default() }]).unwrap();
+        let face = l.tag(1, "Asha").unwrap();
+        let there = |l: &Library| l.photos().unwrap()[0].labels.iter().any(|x| x.kind == "person" && x.value == "Asha");
+        assert!(there(&l) && l.likeness("net").unwrap().is_empty());
+        // Looking at the photo again doesn't change what somebody said.
+        l.set_faces(1, "net", &[Found { place: [0.1, 0.1, 0.2, 0.2], sure: 0.9, numbers: vec![1.0] }]).unwrap();
+        assert!(there(&l) && l.faces().unwrap().len() == 2);
+        let asha = l.people().unwrap()[0].0;
+        l.not(&[face], asha, true).unwrap();
+        assert!(!there(&l) && l.people().unwrap().is_empty() && l.faces().unwrap().len() == 1);
     }
 }

@@ -7,7 +7,7 @@ command-line tool put them together.
 | --- | --- | --- |
 | `scan` | Finds photos; reads date, place, camera | `yaad-brick scan ~/Pictures` |
 | `thumb` | Small upright copies, and their cache | `yaad-brick thumb a.jpg 512 small.jpg` |
-| `library` | Remembers photos, favourites, albums, Trash, what was learned | SQLite file |
+| `library` | Remembers photos, favourites, albums, Trash, people, what was learned | SQLite file |
 | `query` | Understands a search | `yaad-brick query beach in summer` |
 | `layout` | Places photos of any shape so that they fill the width | `yaad-brick layout 1000 1.5 0.67 1.5` |
 | `faces` | Finds faces, lines them up, and puts one person's together; `models` runs the networks | `yaad-brick faces yunet.onnx sface.onnx 0.45 *.jpg` |
