@@ -505,12 +505,14 @@ impl Ui {
     }
 
     fn love(self: &Rc<Self>, ids: &[i64], on: bool) -> bool {
+        let ids = &self.state.borrow().whole(ids);
         let done = self.lib.borrow_mut().set_favourite(ids, on);
         self.changed(done, |s, ()| s.touch(ids, |p| p.favourite = on))
     }
 
     /// Into Yaad's Trash (with the time), or out of it.
     fn set_trashed(self: &Rc<Self>, ids: &[i64], when: Option<i64>) -> bool {
+        let ids = &self.state.borrow().whole(ids);
         let done = self.lib.borrow_mut().set_trashed(ids, when);
         self.changed(done, |s, ()| s.touch(ids, |p| p.trashed = when))
     }
@@ -609,9 +611,9 @@ impl Ui {
         let me = self.clone();
         ask.connect_response(Some("delete"), move |_, _| {
             me.select(false);
-            let files: Vec<(i64, String)> = {
+            let files = {
                 let state = me.state.borrow();
-                ids.iter().filter_map(|i| Some((*i, state.get(*i)?.photo.file.path.clone()))).collect()
+                ids.iter().filter_map(|i| state.get(*i).cloned()).collect()
             };
             me.to_system_trash(files, true);
         });
@@ -619,26 +621,32 @@ impl Ui {
     }
 
     /// All together, and one message at the end.
-    fn to_system_trash(self: &Rc<Self>, files: Vec<(i64, String)>, tell: bool) {
-        if files.is_empty() {
+    fn to_system_trash(self: &Rc<Self>, gone: Vec<Rc<Item>>, tell: bool) {
+        if gone.is_empty() {
             return;
         }
         let me = self.clone();
         glib::spawn_future_local(async move {
             let (mut done, mut kept) = (Vec::new(), 0);
-            for (id, path) in files {
-                match gio::File::for_path(&path).trash_future(glib::Priority::LOW).await {
-                    Ok(()) => done.push((id, path)),
-                    Err(e) => {
-                        eprintln!("yaad: {path}: {e}");
-                        kept += 1;
+            let all = gone.len();
+            for item in gone {
+                let mut whole = true;
+                for i in std::iter::once(&item).chain(&item.others) {
+                    let path = &i.key.0;
+                    match gio::File::for_path(path).trash_future(glib::Priority::LOW).await {
+                        Ok(()) => done.push((i.id(), path.clone())),
+                        Err(e) => {
+                            eprintln!("yaad: {path}: {e}");
+                            whole = false;
+                        }
                     }
                 }
+                kept += usize::from(!whole);
             }
             let saved = {
                 let (ids, paths): (Vec<i64>, Vec<String>) = done.into_iter().unzip();
                 let mut lib = me.lib.borrow_mut();
-                lib.set_trashed(&ids, None).and_then(|()| lib.gone(&paths)).map(|()| paths.len())
+                lib.set_trashed(&ids, None).and_then(|()| lib.gone(&paths)).map(|()| all - kept)
             };
             me.reload();
             match saved {
@@ -666,13 +674,13 @@ impl Ui {
     /// where they can still be found.
     fn empty_trash(self: &Rc<Self>) {
         let old = glib::DateTime::now_utc().map_or(0, |t| t.to_unix()) - 30 * 24 * 3600;
-        let due: Vec<(i64, String)> = self
+        let due = self
             .state
             .borrow()
             .items
             .iter()
             .filter(|i| i.photo.trashed.is_some_and(|t| t < old))
-            .map(|i| (i.id(), i.photo.file.path.clone()))
+            .cloned()
             .collect();
         self.to_system_trash(due, false);
     }
@@ -769,14 +777,17 @@ impl Ui {
         let (name, ids) = {
             let state = self.state.borrow();
             let Some(a) = state.album(album) else { return };
-            let ids: Vec<i64> = ids.into_iter().filter(|i| a.photos.contains(i) != inside).collect();
+            let there = |i: &i64| state.whole(&[*i]).iter().any(|i| a.photos.contains(i));
+            let ids: Vec<i64> = ids.into_iter().filter(|i| there(i) != inside).collect();
             (a.name.clone(), ids)
         };
         self.select(false);
+        let n = ids.len();
+        let ids = self.state.borrow().whole(&ids);
         if self.change(|l| l.album_put(album, &ids, inside)) {
             let how = if inside { "added to" } else { "removed from" };
             self.say(
-                &format!("{} {how} {name}", photos(ids.len())),
+                &format!("{} {how} {name}", photos(n)),
                 Some(move |ui: &Rc<Ui>| {
                     ui.change(|l| l.album_put(album, &ids, !inside));
                 }),
@@ -1858,6 +1869,8 @@ impl Ui {
             items.iter().map(|i| yaad_layout::Photo { shape: i.shape, large: mixed && i.photo.favourite }).collect();
         let why = chips
             .iter()
+            // Its badge says that already.
+            .filter(|c| c.kind != yaad_query::Kind::Type)
             .map(|c| if c.kind == yaad_query::Kind::Word { format!("Text: {}", c.value) } else { c.value.clone() })
             .collect::<Vec<_>>()
             .join(", ");
@@ -2148,6 +2161,7 @@ fn icon_of(kind: yaad_query::Kind) -> &'static str {
         Kind::Time => "yaad-time-symbolic",
         Kind::Thing => "yaad-thing-symbolic",
         Kind::Colour => "yaad-colour-symbolic",
+        Kind::Type => "yaad-camera-symbolic",
         Kind::Word => "yaad-text-symbolic",
     }
 }

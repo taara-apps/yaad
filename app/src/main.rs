@@ -5,6 +5,7 @@ mod dialogs;
 mod gentle;
 mod grid;
 mod look;
+mod photo;
 mod settings;
 mod state;
 mod thumbs;
@@ -25,6 +26,9 @@ pub const APP_ID: &str = "io.github.taara_apps.Yaad";
 
 fn main() -> glib::ExitCode {
     gentle::start();
+    if let Some(done) = photo::only_develop() {
+        return if done { glib::ExitCode::SUCCESS } else { glib::ExitCode::FAILURE };
+    }
     glib::set_application_name("Yaad");
     let app = adw::Application::builder().application_id(APP_ID).build();
     let ui: Rc<RefCell<Option<Rc<ui::Ui>>>> = Rc::default();

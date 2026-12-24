@@ -224,8 +224,7 @@ fn first(cache: &Path, (key, size): &Copy) -> Option<gdk::MemoryTexture> {
     if yaad_thumb::place(cache, path, key.1, side(size)).exists() {
         return None;
     }
-    let small = yaad_scan::preview(path).and_then(|s| yaad_thumb::upright(&s.jpeg, s.turn, s.shape));
-    small.or_else(|| yaad_thumb::hint(path)).map(to_texture)
+    crate::photo::first(path).map(to_texture)
 }
 
 /// How large the copy in the cache is. A little small does no harm.
@@ -237,7 +236,7 @@ fn side((w, h): &Size) -> u32 {
 /// nothing left to do for the drawing but to copy it.
 fn texture(cache: &Path, (key, size): &Copy) -> Result<gdk::MemoryTexture, String> {
     let (w, h) = size;
-    let small = yaad_thumb::cached(cache, key.0.as_ref(), key.1, side(size))?;
+    let small = yaad_thumb::cached(cache, key.0.as_ref(), key.1, side(size), crate::photo::make)?;
     let whole = (*w, *h) == (0, 0);
     Ok(to_texture(if whole { yaad_thumb::make(&small, SIZE)? } else { yaad_thumb::exact(&small, *w, *h)? }))
 }
@@ -248,11 +247,13 @@ fn to_texture(img: yaad_thumb::Pixels) -> gdk::MemoryTexture {
     gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8, &bytes, w as usize * 3)
 }
 
-/// A photo with this many pixels on its long side, decoded on another thread.
-pub async fn large(path: String, side: u32) -> Option<gdk::MemoryTexture> {
+/// A photo with this many pixels on its long side, made on another thread:
+/// as the camera shows it, or developed from what the sensor saw.
+pub async fn large(path: String, side: u32, develop: bool) -> Option<gdk::MemoryTexture> {
     let (send, done) = async_channel::bounded(1);
     std::thread::spawn(move || {
-        let texture = yaad_thumb::make(path.as_ref(), side).ok().map(to_texture);
+        let texture = if develop { crate::photo::develop } else { crate::photo::make }(path.as_ref(), side);
+        let texture = texture.ok().map(to_texture);
         let _ = send.send_blocking(texture);
     });
     done.recv().await.ok().flatten()

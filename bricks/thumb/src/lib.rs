@@ -9,7 +9,7 @@ mod heif;
 
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use image::metadata::Orientation;
@@ -31,13 +31,30 @@ fn make_it(path: &Path, size: u32) -> Result<RgbImage, String> {
         Some((img, colours)) => (img, turn_of(path), colours),
         None => open(path, size)?,
     };
+    let mut img = DynamicImage::ImageRgb8(usual(fit(img, size), colours.as_deref()));
+    img.apply_orientation(turn);
+    Ok(img.into_rgb8())
+}
+
+/// The same for a JPEG inside another file: it begins at `from`, and `turn`
+/// (EXIF's number) says how to turn it.
+pub fn inside(path: &Path, from: u64, turn: u8, size: u32) -> Result<RgbImage, String> {
+    careful(|| {
+        let mut f = File::open(path).map_err(|e| e.to_string())?;
+        f.seek(SeekFrom::Start(from)).map_err(|e| e.to_string())?;
+        let (img, colours) = read_jpeg(f, size, true).ok_or("the picture can't be read")?;
+        let mut img = DynamicImage::ImageRgb8(usual(fit(img, size), colours.as_deref()));
+        img.apply_orientation(Orientation::from_exif(turn).unwrap_or(Orientation::NoTransforms));
+        Ok(img.into_rgb8())
+    })
+}
+
+/// Fit a picture in a `size` square. Small ones stay as they are.
+pub fn fit(img: RgbImage, size: u32) -> RgbImage {
     let (w, h) = img.dimensions();
     let fit = f64::from(size) / f64::from(w.max(h));
     let small = |side: u32| ((f64::from(side) * fit).round() as u32).max(1);
-    let img = if fit < 1.0 { shrink(&img, small(w), small(h)) } else { img };
-    let mut img = DynamicImage::ImageRgb8(usual(img, colours.as_deref()));
-    img.apply_orientation(turn);
-    Ok(img.into_rgb8())
+    if fit < 1.0 { shrink(&img, small(w), small(h)) } else { img }
 }
 
 /// The very small copy in a HEIC photo, upright. Other photos have it in
@@ -110,14 +127,18 @@ pub fn upright(jpeg: &[u8], turn: u8, shape: f64) -> Option<RgbImage> {
 /// format allows that, and it takes far less memory. None if it doesn't pay,
 /// or if the usual way has to do it.
 fn read_small(path: &Path, size: u32) -> Option<(RgbImage, Option<Vec<u8>>)> {
-    let mut d = jpeg_decoder::Decoder::new(BufReader::new(File::open(path).ok()?));
+    read_jpeg(File::open(path).ok()?, size, false)
+}
+
+fn read_jpeg(file: File, size: u32, whole: bool) -> Option<(RgbImage, Option<Vec<u8>>)> {
+    let mut d = jpeg_decoder::Decoder::new(BufReader::new(file));
     d.read_info().ok()?;
     let full = d.info()?;
     // The size asked for is the least that comes back: half as much
     // again, so that the last step still has something to average.
     let least = |side: u16| (u32::from(side) * size * 3 / 2).div_ceil(u32::from(full.width.max(full.height)));
     let (w, h) = d.scale(least(full.width).try_into().ok()?, least(full.height).try_into().ok()?).ok()?;
-    if u64::from(w) * u64::from(h) > MOST || w >= full.width || full.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
+    if u64::from(w) * u64::from(h) > MOST || (w >= full.width && !whole) || full.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
         return None;
     }
     let pixels = d.decode().ok()?;
@@ -251,8 +272,15 @@ pub fn place(cache: &Path, path: &Path, modified: i64, size: u32) -> PathBuf {
         .join(format!("{key}.jpg"))
 }
 
-/// The copy from the cache, made first if it isn't there.
-pub fn cached(cache: &Path, path: &Path, modified: i64, size: u32) -> Result<PathBuf, String> {
+/// The copy from the cache, made first if it isn't there, by [`make`] or in
+/// another way.
+pub fn cached(
+    cache: &Path,
+    path: &Path,
+    modified: i64,
+    size: u32,
+    make: impl FnOnce(&Path, u32) -> Result<RgbImage, String>,
+) -> Result<PathBuf, String> {
     let to = place(cache, path, modified, size);
     if to.exists() {
         return Ok(to);
@@ -367,7 +395,7 @@ mod tests {
         let p = d.path().join("a.png");
         RgbImage::from_pixel(900, 600, Rgb([200, 30, 30])).save(&p).unwrap();
         let before = std::fs::read(&p).unwrap();
-        let t = cached(&d.path().join("c"), &p, 7, 300).unwrap();
+        let t = cached(&d.path().join("c"), &p, 7, 300, make).unwrap();
         let img = image::open(&t).unwrap();
         assert_eq!((img.width(), img.height()), (300, 200));
         assert_eq!(std::fs::read(&p).unwrap(), before);

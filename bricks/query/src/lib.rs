@@ -9,6 +9,8 @@ pub enum Kind {
     Time,
     Thing,
     Colour,
+    /// What kind of file it is.
+    Type,
     Word,
 }
 
@@ -20,6 +22,7 @@ impl Kind {
             Kind::Time => "Time",
             Kind::Thing => "Thing",
             Kind::Colour => "Colour",
+            Kind::Type => "Type",
             Kind::Word => "Word",
         }
     }
@@ -51,9 +54,12 @@ pub struct Facts<'a> {
     pub places: &'a [String],
     pub things: &'a [String],
     pub colours: &'a [String],
+    pub types: &'a [&'a str],
     /// The caption, the text in the photo and the file's name.
     pub words: &'a str,
 }
+
+const TYPES: [&str; 1] = ["RAW"];
 
 const MONTHS: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September",
@@ -193,7 +199,7 @@ pub fn mend(text: &str, names: &Names, known: &std::collections::HashSet<String>
         [&names.people, &names.places, &names.things].into_iter().flatten().flat_map(|n| split(n)).collect();
     let mut own: Vec<&str> = named.iter().map(String::as_str).collect();
     own.extend(THINGS.iter().flat_map(|t| t.1).chain(SEASONS.iter().flat_map(|s| s.1)).copied());
-    let low: Vec<String> = MONTHS.iter().chain(&COLOURS).map(|w| w.to_lowercase()).collect();
+    let low: Vec<String> = MONTHS.iter().chain(&COLOURS).chain(&TYPES).map(|w| w.to_lowercase()).collect();
     own.extend(low.iter().map(String::as_str));
     // In order, so that the same search always finds the same.
     let mut said: Vec<&str> = known.iter().map(String::as_str).collect();
@@ -272,6 +278,9 @@ pub fn read(text: &str, names: &Names) -> Vec<Chip> {
             }
         }
     }
+    for t in TYPES {
+        take(Kind::Type, t, t);
+    }
     for (name, other, _) in SEASONS {
         other.iter().for_each(|w| take(Kind::Time, name, w));
     }
@@ -341,6 +350,7 @@ pub fn matches(chip: &Chip, photo: &Facts) -> bool {
                     .is_some_and(|t| t.1.iter().any(|w| said.iter().any(|s| s == w)))
             }
         }
+        Kind::Type => photo.types.contains(&chip.value.as_str()),
         Kind::Word => photo.words.to_lowercase().contains(&chip.value),
     };
     fits || said()
@@ -387,7 +397,7 @@ mod tests {
     #[test]
     fn a_name_can_hold_a_month_or_a_colour() {
         let none: &[String] = &[];
-        let photo = |month, words| Facts { year: 1963, month, people: none, places: none, things: none, colours: none, words };
+        let photo = |month, words| Facts { year: 1963, month, people: none, places: none, things: none, colours: none, types: &[], words };
         let finds = |q: &str, f: &Facts| read(q, &names()).iter().all(|c| matches(c, f));
         assert!(finds("march on washington", &photo(8, "march-on-washington.jpg")));
         assert!(finds("winter shelves", &photo(7, "Winter_Shelves.jpg")));
@@ -458,6 +468,16 @@ mod tests {
         }
         assert!(alike("alberta", "Alberta 2025") && alike("albrta", "Alberta 2025") && alike("", "x"));
         assert!(!alike("diwali", "Alberta 2025"));
+    }
+
+    #[test]
+    fn finds_a_type_of_file() {
+        let c = &read("raw in summer", &names())[0];
+        assert_eq!((c.kind, c.value.as_str()), (Kind::Type, "RAW"));
+        assert!(matches(c, &Facts { types: &["RAW"], ..Facts::default() }));
+        assert!(matches(c, &Facts { words: "raw fish", ..Facts::default() }));
+        assert!(!matches(c, &Facts { words: "drawing.jpg", ..Facts::default() }));
+        assert_eq!(mend("raw", &names(), &["rain".to_owned()].into()), "raw");
     }
 
     #[test]

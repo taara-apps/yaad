@@ -169,6 +169,10 @@ button.small { min-width: 28px; min-height: 28px; padding: 0; }
 .zoom { background-color: rgba(0, 0, 0, .6); color: white; border-radius: 999px; padding: 3px; }
 .zoom button { min-width: 28px; min-height: 28px; padding: 0; background: none; color: white; box-shadow: none; }
 .zoom label { font-size: 12px; font-weight: 600; font-feature-settings: "tnum"; min-width: 44px; }
+.zoom.kinds button { padding: 0 12px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+.kinds button label { min-width: 0; }
+.zoom.kinds button:checked { background-color: rgba(255, 255, 255, .92); color: #182431; }
+.busy { min-width: 32px; min-height: 32px; padding: 8px; border-radius: 999px; background-color: rgba(0, 0, 0, .6); color: white; }
 checkbutton.choice { padding: 0; }
 button.outline { background: none; box-shadow: inset 0 0 0 1px alpha(currentColor, .25); }
 button.pickone, togglebutton.pickone { border-radius: 999px; }

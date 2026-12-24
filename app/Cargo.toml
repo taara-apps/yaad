@@ -24,6 +24,7 @@ yaad-library = { path = "../bricks/library" }
 yaad-models = { path = "../bricks/models" }
 yaad-layout = { path = "../bricks/layout" }
 yaad-query = { path = "../bricks/query" }
+yaad-raw = { path = "../bricks/raw" }
 yaad-scan = { path = "../bricks/scan", default-features = false }
 yaad-thumb = { path = "../bricks/thumb", default-features = false }
 yaad-tidy = { path = "../bricks/tidy" }

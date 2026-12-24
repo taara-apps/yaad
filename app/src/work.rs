@@ -303,13 +303,21 @@ fn scan(lib: &mut Library, folder: &Path, tell: &async_channel::Sender<Event>) -
     trouble.map_or(Ok(()), Err)
 }
 
+/// The other files of a shot: the first says enough about it.
+fn doubles(lib: &Library) -> Result<HashSet<String>, yaad_library::Error> {
+    let known = lib.known()?;
+    let paths: Vec<&str> = known.keys().map(String::as_str).collect();
+    Ok(yaad_scan::shots(&paths).into_iter().flat_map(|s| s.into_iter().skip(1)).map(|i| paths[i].to_owned()).collect())
+}
+
 /// Colours, sharpness and likeness, for photos that don't have them.
 fn look(lib: &mut Library, tell: &async_channel::Sender<Event>) -> Result<(), String> {
+    let doubles = doubles(lib).map_err(|e| e.to_string())?;
     let new: Vec<_> = lib
         .photos()
         .map_err(|e| e.to_string())?
         .into_iter()
-        .filter(|p| p.hash.is_none())
+        .filter(|p| p.hash.is_none() && !doubles.contains(&p.file.path))
         .collect();
     let side = yaad_tidy::SIDE as u32;
     let mut told = Instant::now();
@@ -326,9 +334,8 @@ fn look(lib: &mut Library, tell: &async_channel::Sender<Event>) -> Result<(), St
                     let path = Path::new(&p.file.path);
                     // The camera's own small copy is enough for this, and saves
                     // the work of decoding millions of pixels.
-                    let small = yaad_scan::preview(path).and_then(|s| yaad_thumb::upright(&s.jpeg, s.turn, s.shape));
                     // A file that can't be decoded is tried again next time.
-                    let Some(img) = small.or_else(|| yaad_thumb::make(path, side * 2).ok()) else { continue };
+                    let Some(img) = crate::photo::first(path).or_else(|| crate::photo::make(path, side * 2).ok()) else { continue };
                     let look = yaad_tidy::look(&yaad_thumb::sample(&img, side, side));
                     if look.is_some_and(|l| send.send((p.id, l)).is_err()) {
                         return;
@@ -410,7 +417,9 @@ impl Learner {
 
     /// Show a model the photos it hasn't seen.
     fn show(&mut self, m: &Pack, plugged: bool) -> Result<(), String> {
-        let new = self.lib.unseen(&m.id).map_err(|e| e.to_string())?;
+        let doubles = doubles(&self.lib).map_err(|e| e.to_string())?;
+        let mut new = self.lib.unseen(&m.id).map_err(|e| e.to_string())?;
+        new.retain(|p| !doubles.contains(&p.1));
         let mut session = None;
         let mut failed = 0;
         let mut told = Instant::now();
@@ -425,7 +434,7 @@ impl Learner {
                 }
                 told = Instant::now();
             }
-            let copy = yaad_thumb::make(Path::new(path), 1600)
+            let copy = crate::photo::make(Path::new(path), 1600)
                 .and_then(|img| yaad_thumb::save(&img, &self.photo));
             if copy.is_err() {
                 continue;

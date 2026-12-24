@@ -9,6 +9,7 @@ const HELP: &str = "Yaad's bricks, one at a time.
 
   yaad-brick scan FOLDER            the photos in it: date, size, camera, file
   yaad-brick thumb PHOTO SIZE TO    a small upright JPEG copy
+  yaad-brick develop RAW SIZE TO    a JPEG from what the sensor saw
   yaad-brick look PHOTO             its colours and sharpness, without a model
   yaad-brick layout WIDTH SHAPE…    where photos go; a shape is width / height
   yaad-brick query WORDS…           how a search is understood
@@ -29,6 +30,25 @@ fn main() -> ExitCode {
     }
 }
 
+/// For a RAW, the picture that the camera put in it, if it's large enough.
+fn make(photo: &str, size: u32) -> Result<yaad_thumb::Pixels, String> {
+    let path = Path::new(photo);
+    if !yaad_scan::raw::is(path) {
+        return yaad_thumb::make(path, size);
+    }
+    let raw = yaad_scan::raw::look(path, true)?;
+    match raw.pictures.iter().find(|p| p.long() >= size && raw.whole(p)) {
+        Some(p) => yaad_thumb::inside(path, p.from, p.turn, size),
+        None => develop(photo, size),
+    }
+}
+
+fn develop(photo: &str, size: u32) -> Result<yaad_thumb::Pixels, String> {
+    let p = yaad_raw::develop(Path::new(photo), size as usize)?;
+    let img = yaad_thumb::Pixels::from_raw(p.width as u32, p.height as u32, p.rgb).ok_or("no picture")?;
+    Ok(yaad_thumb::fit(img, size))
+}
+
 fn run(args: &[&str]) -> Result<(), String> {
     match args {
         ["scan", folder] => {
@@ -43,11 +63,15 @@ fn run(args: &[&str]) -> Result<(), String> {
         }
         ["thumb", photo, size, to] => {
             let size = size.parse().ok().filter(|s| *s > 0).ok_or("SIZE is a number of pixels.")?;
-            yaad_thumb::save(&yaad_thumb::make(Path::new(photo), size)?, Path::new(to))?;
+            yaad_thumb::save(&make(photo, size)?, Path::new(to))?;
+        }
+        ["develop", photo, size, to] => {
+            let size = size.parse().ok().filter(|s| *s > 0).ok_or("SIZE is a number of pixels.")?;
+            yaad_thumb::save(&develop(photo, size)?, Path::new(to))?;
         }
         ["look", photo] => {
             let side = yaad_tidy::SIDE as u32;
-            let img = yaad_thumb::make(Path::new(photo), 512)?;
+            let img = make(photo, 512)?;
             let l = yaad_tidy::look(&yaad_thumb::sample(&img, side, side)).ok_or("can't look")?;
             println!("colours\t{}\nsharpness\t{:.0}\nhash\t{:016x}", l.colours.join(", "), l.sharpness, l.hash);
         }
@@ -82,7 +106,7 @@ fn run(args: &[&str]) -> Result<(), String> {
             let mut s = yaad_models::Session::open(&pack(folder)?)?;
             // The model gets what the app would give it.
             let small = std::env::temp_dir().join(format!("yaad-brick-{}.jpg", std::process::id()));
-            yaad_thumb::save(&yaad_thumb::make(Path::new(photo), 1600)?, &small)?;
+            yaad_thumb::save(&make(photo, 1600)?, &small)?;
             let said = s.look(&small, Duration::from_secs(300), &AtomicBool::new(false));
             let _ = std::fs::remove_file(&small);
             let a = said?;

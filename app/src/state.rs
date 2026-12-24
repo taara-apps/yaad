@@ -31,6 +31,8 @@ pub struct Item {
     pub caption: String,
     pub text: String,
     words: String,
+    /// The other files of this shot: a RAW and its JPEG are one photo.
+    pub others: Vec<std::rc::Rc<Item>>,
 }
 
 /// Which model does which job.
@@ -80,11 +82,40 @@ impl Item {
             caption,
             text,
             photo,
+            others: Vec::new(),
         }
     }
 
     pub fn id(&self) -> i64 {
         self.photo.id
+    }
+
+    /// The numbers of all its files.
+    pub fn ids(&self) -> impl Iterator<Item = i64> {
+        std::iter::once(self.id()).chain(self.others.iter().map(|o| o.id()))
+    }
+
+    pub fn is_raw(&self) -> bool {
+        yaad_scan::raw::is(self.key.0.as_ref())
+    }
+
+    /// Is there a RAW in it?
+    pub fn has_raw(&self) -> bool {
+        self.is_raw() || self.others.iter().any(|o| o.is_raw())
+    }
+
+    /// `JPEG`, `PNG`, `RAW`
+    pub fn kind(&self) -> String {
+        if self.is_raw() {
+            return "RAW".into();
+        }
+        let ext = std::path::Path::new(&self.key.0).extension().unwrap_or_default().to_string_lossy().to_uppercase();
+        match ext.as_str() {
+            "JPG" => "JPEG".into(),
+            "HIF" | "HEIF" => "HEIC".into(),
+            "TIF" => "TIFF".into(),
+            _ => ext,
+        }
     }
 
     /// `18 July 2026`
@@ -102,7 +133,8 @@ impl Item {
         let name = std::path::Path::new(&self.photo.file.path).file_stem().unwrap_or_default().to_string_lossy();
         let what = if self.caption.is_empty() { &name } else { self.caption.trim_end_matches('.') };
         let loved = if self.photo.favourite { ", favourite" } else { "" };
-        format!("{what}, {}{loved}", self.date())
+        let raw = if self.has_raw() { ", RAW" } else { "" };
+        format!("{what}, {}{raw}{loved}", self.date())
     }
 
     pub fn has(&self, chips: &[Chip]) -> bool {
@@ -113,6 +145,7 @@ impl Item {
             places: &self.places,
             things: &self.things,
             colours: &self.colours,
+            types: if self.has_raw() { &["RAW"] } else { &[] },
             words: &self.words,
         };
         !chips.is_empty() && chips.iter().all(|c| yaad_query::matches(c, &facts))
@@ -171,8 +204,8 @@ pub struct State {
 
 impl State {
     pub fn new(photos: Vec<Photo>, albums: Vec<Album>, groups: Vec<String>, s: &Settings) -> State {
-        let items: Vec<_> = photos.into_iter().map(|p| std::rc::Rc::new(Item::new(p, &s.jobs))).collect();
-        let at = items.iter().enumerate().map(|(i, p)| (p.id(), i)).collect();
+        let items = one_each(photos.into_iter().map(|p| std::rc::Rc::new(Item::new(p, &s.jobs))).collect());
+        let at = items.iter().enumerate().flat_map(|(i, p)| p.ids().map(move |id| (id, i))).collect();
         let unique = |f: fn(&Item) -> &Vec<String>| {
             let mut seen = HashSet::new();
             items
@@ -201,6 +234,11 @@ impl State {
             }
         }
         self.pile();
+    }
+
+    /// These photos with all their files.
+    pub fn whole(&self, ids: &[i64]) -> Vec<i64> {
+        ids.iter().flat_map(|id| self.get(*id).map_or(vec![*id], |i| i.ids().collect())).collect()
     }
 
     /// Find the photos of the same moment.
@@ -244,7 +282,7 @@ impl State {
     pub fn in_album(&self, a: &Album) -> Vec<std::rc::Rc<Item>> {
         let chips = a.query.as_ref().map(|q| yaad_query::read(q, &self.names));
         self.live()
-            .filter(|i| chips.as_ref().map_or_else(|| a.photos.contains(&i.id()), |c| i.has(c)))
+            .filter(|i| chips.as_ref().map_or_else(|| i.ids().any(|id| a.photos.contains(&id)), |c| i.has(c)))
             .cloned()
             .collect()
     }
@@ -291,7 +329,75 @@ impl State {
     }
 }
 
+/// One item for each shot. A RAW hides behind the picture that was made of
+/// it, unless only one of them is in Trash.
+fn one_each(mut items: Vec<std::rc::Rc<Item>>) -> Vec<std::rc::Rc<Item>> {
+    let paths: Vec<&str> = items.iter().map(|i| i.key.0.as_str()).collect();
+    let shots = yaad_scan::shots(&paths);
+    let mut hidden = HashSet::new();
+    for shot in shots {
+        for bin in [false, true] {
+            let mut files = shot.iter().copied().filter(|i| items[*i].photo.trashed.is_some() == bin);
+            let Some(first) = files.next() else { continue };
+            let others: Vec<_> = files.collect();
+            let behind: Vec<_> = others.iter().map(|i| items[*i].clone()).collect();
+            let item = std::rc::Rc::make_mut(&mut items[first]);
+            item.photo.favourite |= behind.iter().any(|o| o.photo.favourite);
+            // A picture that lost the camera's facts gets them back.
+            if let Some(raw) = behind.iter().find(|o| item.photo.file.camera.is_empty() && !o.photo.file.camera.is_empty()) {
+                let (to, from) = (&mut item.photo.file, &raw.photo.file);
+                to.taken.clone_from(&from.taken);
+                to.camera.clone_from(&from.camera);
+                to.exposure.clone_from(&from.exposure);
+                (item.year, item.month, item.day) = (raw.year, raw.month, raw.day);
+            }
+            item.others = behind;
+            hidden.extend(others);
+        }
+    }
+    if hidden.is_empty() {
+        return items;
+    }
+    let mut left: Vec<_> = items.into_iter().enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, item)| item).collect();
+    left.sort_by(|a, b| b.photo.file.taken.cmp(&a.photo.file.taken).then(b.id().cmp(&a.id())));
+    left
+}
+
 /// `1 photo`, `25 photos`
 pub fn photos(n: usize) -> String {
     format!("{n} {}", if n == 1 { "photo" } else { "photos" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn photo(id: i64, path: &str, camera: &str, taken: &str) -> Photo {
+        let mut p = Photo { id, ..Photo::default() };
+        (p.file.path, p.file.camera, p.file.taken) = (path.into(), camera.into(), taken.into());
+        p
+    }
+
+    #[test]
+    fn a_raw_and_its_jpeg_are_one_photo() {
+        let mut photos = vec![
+            photo(1, "/a/1.JPG", "", "2026-01-01 10:00:00"),
+            photo(2, "/a/2.jpg", "", "2025-01-01 10:00:00"),
+            photo(3, "/a/1.NEF", "Nikon", "2024-01-01 10:00:00"),
+        ];
+        photos[2].favourite = true;
+        let make = |photos: &[Photo]| {
+            one_each(photos.iter().map(|p| std::rc::Rc::new(Item::new(p.clone(), &Default::default()))).collect())
+        };
+        let items = make(&photos);
+        assert_eq!(items.iter().map(|i| i.id()).collect::<Vec<_>>(), [2, 1], "by the date in the RAW");
+        assert_eq!(items[1].ids().collect::<Vec<_>>(), [1, 3]);
+        assert!(items[1].photo.favourite && items[1].has_raw() && !items[1].is_raw());
+        assert_eq!((items[1].year, items[1].kind(), items[1].others[0].kind()), (2024, "JPEG".into(), "RAW".into()));
+        // One of them in Trash: two photos again.
+        photos[0].trashed = Some(5);
+        assert_eq!(make(&photos).len(), 3);
+        photos[2].trashed = Some(5);
+        assert_eq!(make(&photos).len(), 2);
+    }
 }

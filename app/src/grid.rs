@@ -559,6 +559,9 @@ impl Grid {
             b.append(&gtk::Image::from_icon_name("yaad-stack-symbolic"));
             b.append(&gtk::Label::new(Some(&t.stack.to_string())));
             badge(b.upcast_ref(), gtk::Align::End, gtk::Align::Start);
+        } else if t.item.has_raw() {
+            let l = gtk::Label::builder().label("RAW").css_classes(["badge"]).build();
+            badge(l.upcast_ref(), gtk::Align::End, gtk::Align::Start);
         }
         if t.item.photo.favourite {
             let i = gtk::Image::builder().icon_name("yaad-heart-full-symbolic").css_classes(["loved"]).build();

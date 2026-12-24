@@ -26,6 +26,11 @@ pub struct Viewer {
     sight: gtk::ScrolledWindow,
     percent: gtk::Label,
     zoom: Cell<f64>,
+    /// A button for each file of the shot, and which of them is shown.
+    kinds: gtk::Box,
+    kind: Cell<usize>,
+    /// It turns while a RAW is developed.
+    busy: gtk::Spinner,
     film: gtk::Box,
     film_scroll: gtk::ScrolledWindow,
     panel: gtk::Box,
@@ -103,6 +108,20 @@ impl Viewer {
         zooms.append(&percent);
         zooms.append(&closer);
         photo.add_overlay(&zooms);
+        let kinds = gtk::Box::builder()
+            .css_classes(["zoom", "kinds"])
+            .spacing(2)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::End)
+            .margin_start(16)
+            .margin_bottom(12)
+            .accessible_role(gtk::AccessibleRole::Group)
+            .visible(false)
+            .build();
+        crate::dialogs::named(&kinds, "Photo version");
+        photo.add_overlay(&kinds);
+        let busy = gtk::Spinner::builder().halign(gtk::Align::Center).valign(gtk::Align::Center).css_classes(["busy"]).can_target(false).visible(false).build();
+        photo.add_overlay(&busy);
         let film = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).css_classes(["film"]).build();
         let film_scroll = gtk::ScrolledWindow::builder()
             .vscrollbar_policy(gtk::PolicyType::Never)
@@ -131,7 +150,7 @@ impl Viewer {
 
         let me = Rc::new(Viewer {
             root, side, title, sub, slot, sight, percent,
-            zoom: Cell::new(1.0), film, film_scroll, panel, panel_scroll, heart, info, delete, restore,
+            zoom: Cell::new(1.0), kinds, kind: Cell::default(), busy, film, film_scroll, panel, panel_scroll, heart, info, delete, restore,
             bin: Cell::default(),
             fine: Cell::default(),
             ui: RefCell::default(),
@@ -241,8 +260,8 @@ impl Viewer {
         // 100% is one pixel of the photo on one pixel of the screen.
         let (wide, tall) = self.now.get().and_then(|id| {
             let ui = self.ui()?;
-            let state = ui.state.borrow();
-            let f = &state.get(id)?.photo.file;
+            let item = self.version(ui.state.borrow().get(id)?);
+            let f = &item.photo.file;
             Some((f64::from(f.width.max(1)), f64::from(f.height.max(1))))
         }).unwrap_or((1.0, 1.0));
         let whole = (w / wide).min(h / tall).max(0.0001) * f64::from(self.sight.scale_factor());
@@ -292,6 +311,7 @@ impl Viewer {
 
     pub fn close(&self) {
         self.now.set(None);
+        self.wait(false);
         self.root.set_visible(false);
         self.slot.picture.set_paintable(gtk::gdk::Paintable::NONE);
     }
@@ -356,6 +376,7 @@ impl Viewer {
         let Some(ui) = self.ui() else { return };
         let Some(item) = ui.state.borrow().get(id).cloned() else { return };
         self.now.set(Some(id));
+        self.kind.set(0);
         self.fine.set(0);
         self.zoom_to(1.0);
         // The small copy is there at once; the large one takes a moment.
@@ -363,24 +384,81 @@ impl Viewer {
         self.slot.picture.set_alternative_text(Some(&item.says()));
         self.load(SCREEN);
         self.tell(&ui, &item);
+        self.tabs(&item);
         self.strip(&ui, id);
+    }
+
+    /// The file of this shot that is shown.
+    fn version(&self, item: &Rc<Item>) -> Rc<Item> {
+        self.kind.get().checked_sub(1).and_then(|i| item.others.get(i)).unwrap_or(item).clone()
+    }
+
+    /// JPEG or RAW: a button for each file.
+    fn tabs(self: &Rc<Self>, item: &Rc<Item>) {
+        clear(&self.kinds);
+        self.kinds.set_visible(!item.others.is_empty());
+        if item.others.is_empty() {
+            return;
+        }
+        let all: Vec<_> = std::iter::once(item).chain(&item.others).collect();
+        let mut first: Option<gtk::ToggleButton> = None;
+        for (i, file) in all.iter().enumerate() {
+            let mut name = file.kind();
+            // Two RAW files, from the camera and from a converter.
+            if all.iter().filter(|f| f.kind() == name).count() > 1 {
+                name = std::path::Path::new(&file.key.0).extension().unwrap_or_default().to_string_lossy().to_uppercase();
+            }
+            let b = gtk::ToggleButton::builder().label(&name).tooltip_text(format!("Show the {name}")).focus_on_click(false).css_classes(["flat"]).build();
+            b.set_group(first.as_ref());
+            b.set_active(i == self.kind.get());
+            let me = Rc::downgrade(self);
+            b.connect_toggled(move |b| {
+                if let Some(me) = me.upgrade().filter(|_| b.is_active()) {
+                    me.turn_to(i);
+                }
+            });
+            self.kinds.append(&b);
+            first.get_or_insert(b);
+        }
+    }
+
+    /// Show another file of the same shot, in the same place.
+    fn turn_to(&self, kind: usize) {
+        if self.kind.replace(kind) != kind {
+            self.fine.set(0);
+            self.load(if self.zoom.get() > 1.0 { FINEST } else { SCREEN });
+        }
     }
 
     /// The photo itself, with this many pixels on its long side.
     fn load(&self, side: u32) {
         let (Some(ui), Some(id)) = (self.ui(), self.now.get()) else { return };
-        let Some((key, long)) = ui.state.borrow().get(id).map(|i| (i.key.clone(), i.photo.file.width.max(i.photo.file.height))) else { return };
+        let Some(item) = ui.state.borrow().get(id).map(|i| self.version(i)) else { return };
+        let (key, long, kind) = (item.key.clone(), item.photo.file.width.max(item.photo.file.height), self.kind.get());
+        // Next to a JPEG, the RAW is what the sensor saw.
+        let develop = kind > 0 && item.is_raw();
         // All of it is there already, or on its way.
         if self.fine.get() >= side.min(long) && self.fine.get() > 0 {
             return;
         }
         self.fine.set(side.min(long));
+        self.wait(develop);
         let start = std::time::Instant::now();
         glib::spawn_future_local(async move {
-            let texture = large(key.0, side).await;
+            let texture = large(key.0, side, develop).await;
             let v = &ui.viewer;
+            let same = v.now.get() == Some(id) && v.kind.get() == kind;
+            if same && v.fine.get() == side.min(long) {
+                v.wait(false);
+                if texture.is_none() && develop {
+                    ui.say("This RAW file can’t be developed", None::<fn(&Rc<Ui>)>);
+                    if let Some(b) = v.kinds.first_child().and_downcast::<gtk::ToggleButton>() {
+                        b.set_active(true);
+                    }
+                }
+            }
             // A finer one may have been asked for since.
-            if let Some(t) = texture.filter(|_| v.now.get() == Some(id) && v.fine.get() == side.min(long)) {
+            if let Some(t) = texture.filter(|_| same && v.fine.get() == side.min(long)) {
                 v.thumbs.done(&v.slot);
                 v.slot.picture.set_paintable(Some(&t));
                 if side == SCREEN {
@@ -388,6 +466,11 @@ impl Viewer {
                 }
             }
         });
+    }
+
+    fn wait(&self, on: bool) {
+        self.busy.set_visible(on);
+        self.busy.set_spinning(on);
     }
 
     fn strip(self: &Rc<Self>, ui: &Rc<Ui>, id: i64) {
@@ -516,7 +599,12 @@ impl Viewer {
         if !f.camera.is_empty() || !f.exposure.is_empty() {
             fact(&file, "yaad-camera-symbolic", if f.camera.is_empty() { "Camera" } else { &f.camera }, &f.exposure);
         }
-        fact(&file, "yaad-photos-symbolic", &name, &format!("{} × {}, {}", f.width, f.height, glib::format_size(f.size)));
+        let mut about = format!("{} × {}, {}", f.width, f.height, glib::format_size(f.size));
+        for o in &item.others {
+            let name = std::path::Path::new(&o.key.0).file_name().unwrap_or_default().to_string_lossy();
+            about += &format!(", with {name}, {}", glib::format_size(o.photo.file.size));
+        }
+        fact(&file, "yaad-photos-symbolic", &name, &about);
         let dir = std::path::Path::new(&item.key.0).parent().unwrap_or(std::path::Path::new("/"));
         fact(&file, "yaad-album-symbolic", &crate::dialogs::short(dir), "");
     }
