@@ -55,7 +55,7 @@ pub struct Facts<'a> {
     pub things: &'a [String],
     pub colours: &'a [String],
     pub types: &'a [&'a str],
-    /// The caption, the text in the photo and the file's name.
+    /// The caption, the text in the photo, and the names of its file and folders.
     pub words: &'a str,
 }
 

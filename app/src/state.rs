@@ -39,7 +39,8 @@ pub struct Item {
 pub type Jobs = std::collections::BTreeMap<String, String>;
 
 impl Item {
-    pub fn new(photo: Photo, jobs: &Jobs) -> Item {
+    /// `folder` is where all the photos are.
+    pub fn new(photo: Photo, jobs: &Jobs, folder: &std::path::Path) -> Item {
         let part = |r: std::ops::Range<usize>| photo.file.taken.get(r).and_then(|s| s.parse().ok());
         let year = part(0..4).unwrap_or(1970) as i32;
         let (month, day) = (part(5..7).unwrap_or(1u32).clamp(1, 12), part(8..10).unwrap_or(1));
@@ -64,10 +65,9 @@ impl Item {
         };
         let (caption, text) = (all("caption").into_iter().next(), all("text").join("\n\n"));
         let caption = caption.unwrap_or_default();
-        let name = std::path::Path::new(&photo.file.path)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        // The folders it's in are names that somebody gave it, too.
+        let path = std::path::Path::new(&photo.file.path);
+        let name = path.strip_prefix(folder).unwrap_or(path).to_string_lossy();
         Item {
             key: (photo.file.path.clone(), photo.file.modified),
             shape: f64::from(photo.file.width.max(1)) / f64::from(photo.file.height.max(1)),
@@ -204,7 +204,7 @@ pub struct State {
 
 impl State {
     pub fn new(photos: Vec<Photo>, albums: Vec<Album>, groups: Vec<String>, s: &Settings) -> State {
-        let items = one_each(photos.into_iter().map(|p| std::rc::Rc::new(Item::new(p, &s.jobs))).collect());
+        let items = one_each(photos.into_iter().map(|p| std::rc::Rc::new(Item::new(p, &s.jobs, &s.folder))).collect());
         let at = items.iter().enumerate().flat_map(|(i, p)| p.ids().map(move |id| (id, i))).collect();
         let unique = |f: fn(&Item) -> &Vec<String>| {
             let mut seen = HashSet::new();
@@ -387,6 +387,15 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_has_a_name_to_search_for() {
+        let p = photo(1, "/home/kabir/Pictures/Trips/Goa 2019/1.jpg", "", "2026-01-01 10:00:00");
+        let item = Item::new(p, &Default::default(), "/home/kabir/Pictures".as_ref());
+        let finds = |q: &str| item.has(&yaad_query::read(q, &Names::default()));
+        assert!(finds("goa") && finds("trips goa"));
+        assert!(!finds("kabir") && !finds("pictures"), "that is where all of them are");
+    }
+
+    #[test]
     fn a_raw_and_its_jpeg_are_one_photo() {
         let mut photos = vec![
             photo(1, "/a/1.JPG", "", "2026-01-01 10:00:00"),
@@ -398,7 +407,7 @@ mod tests {
         let day = gtk::glib::DateTime::from_local(2026, 1, 1, 10, 0, 0.0).unwrap();
         photos[0].file.modified = day.to_unix();
         let make = |photos: &[Photo]| {
-            one_each(photos.iter().map(|p| std::rc::Rc::new(Item::new(p.clone(), &Default::default()))).collect())
+            one_each(photos.iter().map(|p| std::rc::Rc::new(Item::new(p.clone(), &Default::default(), "/p".as_ref()))).collect())
         };
         let items = make(&photos);
         assert_eq!(items.iter().map(|i| i.id()).collect::<Vec<_>>(), [2, 1], "by the date in the RAW");

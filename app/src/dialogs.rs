@@ -357,7 +357,8 @@ const NEWS: &str = "<p>The first version. It has:</p>\
     <ul>\
     <li>A timeline of your photos by year, month or day</li>\
     <li>Albums, album groups, and smart albums that fill themselves</li>\
-    <li>Search by date, season, colour or name</li>\
+    <li>Search by date, season, colour, folder or name</li>\
+    <li>JPEG, HEIC, AVIF and camera RAW, with a RAW and its JPEG as one photo</li>\
     <li>Models that you add yourself, for tags, captions and text</li>\
     </ul>";
 
