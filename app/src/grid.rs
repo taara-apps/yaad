@@ -127,6 +127,12 @@ struct Picture {
     size: Size,
 }
 
+enum Held {
+    Photo(i64),
+    /// Which of the buttons in its line.
+    Button(usize),
+}
+
 struct Built {
     item: gtk::ListItem,
     line: gtk::Widget,
@@ -250,7 +256,12 @@ impl Grid {
         let weak = Rc::downgrade(&me);
         me.scroll.connect_has_focus_notify(move |s| {
             if let Some(me) = weak.upgrade().filter(|_| s.has_focus()) {
-                glib::idle_add_local_once(move || me.enter());
+                // A new page has no rows yet.
+                glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
+                    if me.scroll.has_focus() {
+                        me.enter();
+                    }
+                });
             }
         });
         let weak = Rc::downgrade(&me);
@@ -335,7 +346,7 @@ impl Grid {
 
     /// Show these lines, this far from the sides. Those that stay the same
     /// stay where they are.
-    pub fn set(&self, lines: Vec<Line>, side: i32) {
+    pub fn set(self: &Rc<Self>, lines: Vec<Line>, side: i32) {
         if self.side.replace(side) != side {
             self.renew();
         }
@@ -351,13 +362,41 @@ impl Grid {
         self.lines.replace(lines);
         if cut > 0 || !new.is_empty() {
             let top = self.scroll.vadjustment().value() < 1.0;
+            // The keyboard's row goes, and a new one takes its place. Without
+            // this it would be at the next button there is, and that may be
+            // the one for Trash: the frame holds it until the row is there.
+            let held = self.held().filter(|h| (start..start + cut).contains(&h.0));
+            if held.is_some() {
+                self.scroll.grab_focus();
+            }
             self.store.splice(start as u32, cut as u32, &new);
             // The list holds on to what it shows: what is new above that
             // would be out of sight.
             if top && start < 3 {
                 self.top();
             }
+            if let Some((line, at)) = held {
+                let me = self.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(40), move || {
+                    let row = me.built.borrow().iter().find(|b| b.item.position() as usize == line).map(|b| b.line.clone());
+                    match at {
+                        _ if !me.scroll.has_focus() => {}
+                        Held::Photo(id) => _ = me.focus(id),
+                        Held::Button(n) => _ = row.and_then(|r| Some(buttons(&r).get(n)?.grab_focus())),
+                    }
+                });
+            }
         }
+    }
+
+    /// The line and the button the keyboard is at.
+    fn held(&self) -> Option<(usize, Held)> {
+        let focus = self.view.root()?.focus()?;
+        let built = self.built.borrow();
+        let b = built.iter().find(|b| focus.is_ancestor(&b.line))?;
+        let photo = self.shown.borrow().iter().find(|s| *s.1.button.upcast_ref::<gtk::Widget>() == focus).map(|s| Held::Photo(*s.0));
+        let button = || buttons(&b.line).iter().position(|w| *w == focus).map(Held::Button);
+        Some((b.item.position() as usize, photo.or_else(button)?))
     }
 
     /// Make everything anew: the screen has other pixels now.
@@ -910,6 +949,13 @@ impl Grid {
         button.connect_clicked(move |_| (me.did)(Did::Cover(goal.clone())));
         button.upcast()
     }
+}
+
+fn buttons(w: &gtk::Widget) -> Vec<gtk::Widget> {
+    if w.is::<gtk::Button>() {
+        return vec![w.clone()];
+    }
+    kids(w).flat_map(|k| buttons(&k)).collect()
 }
 
 fn kids(w: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> + use<> {
