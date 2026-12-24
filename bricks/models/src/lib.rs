@@ -322,6 +322,16 @@ impl Session {
         }))
     }
 
+    /// What does the work, for a person to read.
+    pub fn engine(&self) -> &'static str {
+        match &self.0 {
+            Engine::Program(_) => "a program",
+            Engine::Server(_) => "an app on this computer",
+            #[cfg(feature = "onnx")]
+            Engine::Onnx(m) => m.engine(),
+        }
+    }
+
     /// Ask about a photo: an upright JPEG or PNG. `patience` is how long a
     /// program may take, and setting `stop` ends the wait at once. After an
     /// error, open a new session.

@@ -1,17 +1,155 @@
-//! An image classifier in an `.onnx` file, run on the processor by tract.
+//! An image classifier in an `.onnx` file, run on the processor by ONNX
+//! Runtime. That is a library of its own (scripts/get-onnxruntime.sh), opened
+//! only when there is a model to run. Without it, tract does the work: it's
+//! always there, but takes more than twice the time.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use image::imageops::FilterType;
+use ort::environment::Environment;
 use tract_onnx::prelude::*;
 
 use crate::{Answer, Layout, Onnx, Output};
 
 pub struct Model {
-    plan: Arc<TypedRunnableModel>,
+    plan: Plan,
     labels: Vec<String>,
     how: Onnx,
+}
+
+enum Plan {
+    Runtime(ort::session::Session),
+    Tract(Arc<TypedRunnableModel>),
+}
+
+impl Plan {
+    fn load(how: &Onnx) -> Result<Plan, String> {
+        if let Some((env, name)) = runtime() {
+            match runtime_plan(env, &how.file) {
+                Ok(s) => return Ok(Plan::Runtime(s)),
+                Err(e) => eprintln!(
+                    "yaad: ONNX Runtime {name} can't use {}: {e}",
+                    how.file.display()
+                ),
+            }
+        }
+        tract_onnx::onnx()
+            .model_for_path(&how.file)
+            .and_then(|m| m.with_input_fact(0, f32::fact(shape(how)).into()))
+            .and_then(|m| m.into_optimized())
+            .and_then(|m| m.into_runnable())
+            .map(Plan::Tract)
+            .map_err(|e| format!("The ONNX file can't be used: {e:#}"))
+    }
+
+    /// The model's first answer.
+    fn run(&mut self, shape: [usize; 4], numbers: Vec<f32>) -> Result<Vec<f32>, String> {
+        const NOTHING: &str = "The model said nothing.";
+        match self {
+            Plan::Runtime(s) => {
+                let input =
+                    ort::value::Tensor::from_array((shape, numbers)).map_err(|e| e.to_string())?;
+                let out = s.run(ort::inputs![input]).map_err(|e| e.to_string())?;
+                let first = out.values().next().ok_or(NOTHING)?;
+                Ok(first
+                    .try_extract_tensor::<f32>()
+                    .map_err(|e| e.to_string())?
+                    .1
+                    .to_vec())
+            }
+            Plan::Tract(plan) => {
+                let input = Tensor::from_shape(&shape, &numbers).map_err(|e| format!("{e:#}"))?;
+                let out = plan
+                    .run(tvec!(input.into()))
+                    .map_err(|e| format!("{e:#}"))?;
+                let first = out.first().ok_or(NOTHING)?;
+                Ok(first
+                    .to_plain_array_view::<f32>()
+                    .map_err(|e| format!("{e:#}"))?
+                    .iter()
+                    .copied()
+                    .collect())
+            }
+        }
+    }
+}
+
+fn runtime_plan(env: &Environment, file: &Path) -> Result<ort::session::Session, String> {
+    // Half of the processor, as everywhere, and no thread that waits by
+    // running in circles.
+    let hands = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
+    let make = || {
+        ort::session::Session::builder(env)?
+            .with_intra_threads(hands)?
+            .with_intra_op_spinning(false)?
+            .commit_from_file(file)
+    };
+    make().map_err(|e: ort::Error| e.to_string())
+}
+
+/// ONNX Runtime and its file's name, if this computer has it and it's not too
+/// old. Looks for it only the first time.
+fn runtime() -> Option<&'static (Environment, String)> {
+    static FOUND: OnceLock<Option<(Environment, String)>> = OnceLock::new();
+    let open = |file: &Path| {
+        let env = ort::init_from(file).map_err(|e| e.to_string())?;
+        let env = env
+            .with_telemetry(false)
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>((
+            env,
+            file.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        ))
+    };
+    let find = || {
+        places()
+            .iter()
+            .find_map(|f| open(f).inspect_err(|e| eprintln!("yaad: {e}")).ok())
+    };
+    FOUND
+        .get_or_init(|| std::panic::catch_unwind(find).ok().flatten())
+        .as_ref()
+}
+
+/// Where it can be: the one that came with Yaad, or else the system's own.
+/// ORT_DYLIB_PATH names another file, or none. No other folders: this is a
+/// program, and it runs inside Yaad.
+fn places() -> Vec<PathBuf> {
+    if let Some(file) = std::env::var_os("ORT_DYLIB_PATH") {
+        return if file.is_empty() { Vec::new() } else { vec![file.into()] };
+    }
+    let own = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("lib/yaad")));
+    let here = format!("/usr/lib/{}-linux-gnu", std::env::consts::ARCH);
+    let system = ["/usr/local/lib64", "/usr/local/lib", "/usr/lib64", &here, "/usr/lib"].map(PathBuf::from);
+    own.into_iter().chain(system).filter_map(|f| newest(&f)).collect()
+}
+
+/// `libonnxruntime.so.1.20.1` rather than `libonnxruntime.so.1.9.0`.
+fn newest(folder: &Path) -> Option<PathBuf> {
+    let version = |name: &str| {
+        let rest = name.strip_prefix("libonnxruntime.so")?;
+        rest.split('.')
+            .skip(1)
+            .map(|n| n.parse().ok())
+            .collect::<Option<Vec<u32>>>()
+    };
+    let files = std::fs::read_dir(folder).ok()?.flatten();
+    files
+        .filter_map(|f| Some((version(f.file_name().to_str()?)?, f.path())))
+        .max()
+        .map(|f| f.1)
+}
+
+fn shape(how: &Onnx) -> [usize; 4] {
+    match how.layout {
+        Layout::Nchw => [1, 3, how.size, how.size],
+        Layout::Nhwc => [1, how.size, how.size, 3],
+    }
 }
 
 impl Model {
@@ -21,18 +159,18 @@ impl Model {
             .lines()
             .map(|l| l.trim().to_owned())
             .collect();
-        let n = how.size;
-        let shape = match how.layout {
-            Layout::Nchw => tvec![1, 3, n, n],
-            Layout::Nhwc => tvec![1, n, n, 3],
-        };
-        let plan = tract_onnx::onnx()
-            .model_for_path(&how.file)
-            .and_then(|m| m.with_input_fact(0, f32::fact(shape).into()))
-            .and_then(|m| m.into_optimized())
-            .and_then(|m| m.into_runnable())
-            .map_err(|e| format!("The ONNX file can't be used: {e:#}"))?;
-        Ok(Model { plan, labels, how: how.clone() })
+        Ok(Model {
+            plan: Plan::load(how)?,
+            labels,
+            how: how.clone(),
+        })
+    }
+
+    pub fn engine(&self) -> &'static str {
+        match self.plan {
+            Plan::Runtime(_) => runtime().map_or("", |r| &r.1),
+            Plan::Tract(_) => "tract",
+        }
     }
 
     pub fn look(&mut self, photo: &Path) -> Result<Answer, String> {
@@ -41,26 +179,18 @@ impl Model {
             .map_err(|e| e.to_string())?
             .resize_to_fill(n as u32, n as u32, FilterType::Triangle)
             .into_rgb8();
-        let value = |x: usize, y: usize, c: usize| {
-            (f32::from(img.get_pixel(x as u32, y as u32)[c]) / 255.0 - how.mean[c]) / how.std[c]
+        let value =
+            |(i, p): (usize, &u8)| (f32::from(*p) / 255.0 - how.mean[i % 3]) / how.std[i % 3];
+        let numbers: Vec<f32> = img.iter().enumerate().map(value).collect();
+        let numbers = match how.layout {
+            // All reds, then all greens, then all blues.
+            Layout::Nchw => (0..3)
+                .flat_map(|c| numbers.iter().skip(c).step_by(3))
+                .copied()
+                .collect(),
+            Layout::Nhwc => numbers,
         };
-        let input: Tensor = match how.layout {
-            Layout::Nchw => {
-                tract_ndarray::Array4::from_shape_fn((1, 3, n, n), |(_, c, y, x)| value(x, y, c)).into()
-            }
-            Layout::Nhwc => {
-                tract_ndarray::Array4::from_shape_fn((1, n, n, 3), |(_, y, x, c)| value(x, y, c)).into()
-            }
-        };
-        let out = self.plan.run(tvec!(input.into())).map_err(|e| format!("{e:#}"))?;
-        let scores: Vec<f32> = out
-            .first()
-            .ok_or("The model said nothing.")?
-            .to_plain_array_view::<f32>()
-            .map_err(|e| format!("{e:#}"))?
-            .iter()
-            .copied()
-            .collect();
+        let scores = self.plan.run(shape(how), numbers)?;
         if scores.len() != self.labels.len() {
             return Err(format!(
                 "The model has {} answers, but there are {} labels.",
@@ -92,5 +222,29 @@ fn certainty(scores: &[f32], output: Output) -> Vec<f32> {
             let sum: f32 = e.iter().sum();
             e.into_iter().map(|s| s / sum).collect()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takes_the_newest_runtime() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(newest(d.path()).is_none());
+        for f in [
+            "libonnxruntime.so.1.9.0",
+            "libonnxruntime.so.1.20.1",
+            "libonnxruntime.so",
+            "libonnxruntime.so.old",
+            "libonnxruntime_providers_shared.so",
+        ] {
+            std::fs::write(d.path().join(f), "").unwrap();
+        }
+        assert_eq!(
+            newest(d.path()).unwrap().file_name().unwrap(),
+            "libonnxruntime.so.1.20.1"
+        );
     }
 }

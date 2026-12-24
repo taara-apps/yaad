@@ -110,7 +110,7 @@ fn run(args: &[&str]) -> Result<(), String> {
             let said = s.look(&small, Duration::from_secs(300), &AtomicBool::new(false));
             let _ = std::fs::remove_file(&small);
             let a = said?;
-            println!("tags\t{}\ncaption\t{}\ntext\t{}", a.tags.join(", "), a.caption, a.text);
+            println!("by\t{}\ntags\t{}\ncaption\t{}\ntext\t{}", s.engine(), a.tags.join(", "), a.caption, a.text);
         }
         _ => {
             print!("{HELP}");

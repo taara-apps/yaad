@@ -12,3 +12,7 @@ done
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --all-targets --no-default-features -- -D warnings
 cargo test --workspace
+# The same tests with ONNX Runtime, if scripts/get-onnxruntime.sh was run.
+for lib in "$PWD"/target/lib/yaad/libonnxruntime.so.*; do
+  if [ -e "$lib" ]; then ORT_DYLIB_PATH=$lib cargo test -p yaad-models; fi
+done

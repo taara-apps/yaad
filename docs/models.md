@@ -49,6 +49,12 @@ yaad-brick model try my-model photo.jpg    # what it says about a photo
 For an image classifier. It runs inside Yaad, on the processor, and is only numbers: it can't
 read files or use the internet.
 
+[ONNX Runtime](https://onnxruntime.ai) runs it. When you build Yaad yourself,
+`scripts/get-onnxruntime.sh` fetches it. If it isn't there, Yaad looks for version 1.17 or later in
+the system's folders, and without any it uses its own engine, which takes more than twice the time.
+To use another copy, set `ORT_DYLIB_PATH` to its `libonnxruntime.so`.
+`yaad-brick model try` says which one did the work.
+
 ```json
 {
   "protocol": 1,

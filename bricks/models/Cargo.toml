@@ -9,7 +9,7 @@ repository.workspace = true
 [features]
 default = ["onnx"]
 # Run .onnx files inside Yaad. Without it, only program packs work.
-onnx = ["dep:tract-onnx", "dep:image"]
+onnx = ["dep:tract-onnx", "dep:ort", "dep:image"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -18,6 +18,7 @@ base64 = "0.22"
 # Plain HTTP to this computer only.
 ureq = { version = "3", default-features = false, features = ["json"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-17"], optional = true }
 tract-onnx = { version = "0.23", optional = true }
 
 [dev-dependencies]

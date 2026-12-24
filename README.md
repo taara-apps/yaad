@@ -52,6 +52,7 @@ You need GTK 4.14, libadwaita 1.5 and Rust 1.95, or later versions of them.
 ```sh
 sudo apt install build-essential cmake nasm pkg-config libgtk-4-dev libadwaita-1-dev   # Ubuntu 24.04, Debian 13
 sudo dnf install gcc cmake nasm gtk4-devel libadwaita-devel                            # Fedora
+scripts/get-onnxruntime.sh   # 13 MB from GitHub, runs the models you add
 cargo run --release
 ```
 
