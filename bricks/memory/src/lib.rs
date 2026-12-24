@@ -23,18 +23,18 @@ pub type Date = (i32, u32, u32);
 
 /// What is known of one photo.
 #[derive(Clone, Debug, Default)]
-pub struct Moment {
+pub struct Moment<'a> {
     pub date: Date,
     /// Seconds since midnight.
     pub time: u32,
     /// The town, the region and the country, as far as they are known.
-    pub place: Option<[String; 3]>,
+    pub place: Option<[&'a str; 3]>,
     pub at: Option<(f64, f64)>,
-    pub people: Vec<String>,
+    pub people: &'a [String],
     pub favourite: bool,
     pub sharpness: f64,
-    /// Captions, albums and folders, in small letters.
-    pub words: String,
+    /// Captions, albums and folders.
+    pub words: Vec<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -130,11 +130,11 @@ fn common<'a>(names: impl Iterator<Item = &'a str>, share: f64) -> Option<String
 
 /// The town, or what the towns are in.
 fn where_to(all: &[Moment], of: &[usize]) -> Option<String> {
-    let known: Vec<&[String; 3]> = of.iter().filter_map(|i| all[*i].place.as_ref()).collect();
+    let known: Vec<&[&str; 3]> = of.iter().filter_map(|i| all[*i].place.as_ref()).collect();
     if known.len() * 2 < of.len() {
         return None;
     }
-    (0..3).find_map(|n| common(known.iter().map(|p| p[n].as_str()), 0.6))
+    (0..3).find_map(|n| common(known.iter().map(|p| p[n]), 0.6))
 }
 
 /// Where somebody lives: the place with photos on the most days.
@@ -142,7 +142,7 @@ fn home(all: &[Moment]) -> Option<(f64, f64)> {
     let mut days: BTreeMap<&str, (HashSet<Date>, (f64, f64))> = BTreeMap::new();
     for m in all {
         if let (Some(p), Some(at)) = (&m.place, m.at) {
-            days.entry(&p[0]).or_insert_with(|| (HashSet::new(), at)).0.insert(m.date);
+            days.entry(p[0]).or_insert_with(|| (HashSet::new(), at)).0.insert(m.date);
         }
     }
     let total: HashSet<Date> = days.values().flat_map(|d| d.0.iter().copied()).collect();
@@ -214,7 +214,7 @@ pub fn memories(all: &[Moment], today: Date, birthdays: &[(String, Date)]) -> Ve
     let mut with: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     // Who is in a photo is known without its date.
     for (i, m) in all.iter().enumerate() {
-        for p in &m.people {
+        for p in m.people {
             with.entry(p).or_default().push(i);
         }
     }
@@ -233,7 +233,10 @@ pub fn memories(all: &[Moment], today: Date, birthdays: &[(String, Date)]) -> Ve
     }
     let near = |d: Date, years: i32| (number((today.0 - years, today.1, today.2)) - number(d)).abs() <= 3;
     for years in 1..60 {
-        let of: Vec<usize> = days.iter().filter(|d| near(*d.0, years)).flat_map(|d| d.1.iter().copied()).collect();
+        // Only the weeks around it have to be looked at.
+        let around = (today.0 - years - 1, 12, 1)..(today.0 - years + 1, 2, 1);
+        let part = days.range(around).filter(|d| near(*d.0, years));
+        let of: Vec<usize> = part.flat_map(|d| d.1.iter().copied()).collect();
         let ago = if years == 1 { "a year".to_owned() } else { format!("{} years", number_word(i64::from(years)).to_lowercase()) };
         let sub = of.first().map(|i| month(all[*i].date)).unwrap_or_default();
         out.extend(story(all, Kind::Ago, format!("ago {years}"), format!("This week, {ago} ago"), sub, of));
@@ -243,14 +246,12 @@ pub fn memories(all: &[Moment], today: Date, birthdays: &[(String, Date)]) -> Ve
     let mut told: HashSet<Date> = trips.iter().flat_map(|t| t.photos.iter().map(|i| all[*i].date)).collect();
     out.extend(trips);
 
-    for (day, of) in &days {
-        let has = |w: &str, m: &Moment| m.words.split(|c: char| !c.is_alphanumeric()).any(|x| x == w);
+    for (day, of) in days.iter().filter(|d| d.1.len() >= LEAST) {
+        let has = |w: &str, m: &Moment| m.words.iter().flat_map(|t| t.split(|c: char| !c.is_alphanumeric())).any(|x| x.eq_ignore_ascii_case(w));
         let event = EVENTS.iter().find(|e| of.iter().filter(|i| has(e.0, &all[**i])).count() * 2 >= of.len());
-        let place = where_to(all, of);
-        let sub = place.as_ref().map_or_else(|| said(*day), |p| format!("{}, {p}", said(*day)));
-        if let Some((_, name)) = event
-            && let Some(m) = story(all, Kind::Event, format!("day {}", said(*day)), (*name).to_owned(), sub.clone(), of.clone())
-        {
+        let Some((_, name)) = event else { continue };
+        let sub = where_to(all, of).map_or_else(|| said(*day), |p| format!("{}, {p}", said(*day)));
+        if let Some(m) = story(all, Kind::Event, format!("day {}", said(*day)), (*name).to_owned(), sub, of.clone()) {
             told.insert(*day);
             out.push(m);
         }
@@ -313,14 +314,14 @@ pub fn memories(all: &[Moment], today: Date, birthdays: &[(String, Date)]) -> Ve
 mod tests {
     use super::*;
 
-    fn at(date: Date, n: u32, town: &str) -> Moment {
+    fn at(date: Date, n: u32, town: &str) -> Moment<'static> {
         let (place, at) = match town {
             "Ottawa" => (["Ottawa", "Ontario", "Canada"], (45.4, -75.7)),
             "Banff" => (["Banff", "Alberta", "Canada"], (51.2, -115.6)),
             "Jasper" => (["Jasper", "Alberta", "Canada"], (52.9, -118.1)),
             _ => return Moment { date, time: n * 60, ..Moment::default() },
         };
-        Moment { date, time: n * 60, place: Some(place.map(str::to_owned)), at: Some(at), ..Moment::default() }
+        Moment { date, time: n * 60, place: Some(place), at: Some(at), ..Moment::default() }
     }
 
     fn titles(m: &[Memory]) -> Vec<&str> {
@@ -352,7 +353,8 @@ mod tests {
     fn the_same_week_and_birthdays_come_first() {
         let mut all: Vec<Moment> = (0..6).map(|n| at((2023, 12, 22), n, "")).collect();
         all.extend((0..40).map(|n| at((2024, 5, 4), n, "")));
-        all[2].people = vec!["Kabir".into()];
+        let who = ["Kabir".to_owned()];
+        all[2].people = &who;
         let m = memories(&all, (2026, 12, 23), &[("Kabir".into(), (1990, 12, 23)), ("Asha".into(), (1990, 12, 23))]);
         assert_eq!(titles(&m), ["Happy birthday, Kabir", "This week, three years ago", "One Saturday in May"]);
         assert_eq!(m[0].sub, "Today, 23 December");
@@ -369,7 +371,7 @@ mod tests {
     fn a_name_that_somebody_gave_tells_the_day() {
         let mut all: Vec<Moment> = (0..6).map(|n| at((2026, 11, 8), n, "Ottawa")).collect();
         assert!(memories(&all, (2027, 5, 1), &[]).is_empty(), "the date alone says nothing");
-        all.iter_mut().for_each(|m| m.words = "family/diwali 2026".into());
+        all.iter_mut().for_each(|m| m.words = vec!["Family/Diwali 2026"]);
         let m = memories(&all, (2027, 5, 1), &[]);
         assert_eq!((m[0].title.as_str(), m[0].sub.as_str()), ("Diwali", "8 November 2026, Ottawa"));
     }

@@ -131,16 +131,18 @@ fn run(args: &[&str]) -> Result<(), String> {
         ["memory", folder] => {
             let towns = yaad_place::Towns::open();
             let all: Vec<_> = yaad_scan::walk(Path::new(folder)).0.iter().filter_map(|p| yaad_scan::read(p).ok()).collect();
+            let spots: Vec<_> = all.iter().map(|f| f.place.and_then(|p| towns.at(p.0, p.1))).collect();
             let moments: Vec<_> = all
                 .iter()
-                .map(|f| {
+                .zip(&spots)
+                .map(|(f, spot)| {
                     let n = |r: std::ops::Range<usize>| f.taken.get(r).and_then(|t| t.parse().ok()).unwrap_or(0);
                     yaad_memory::Moment {
                         date: (n(0..4) as i32, n(5..7), n(8..10)),
                         time: n(11..13) * 3600 + n(14..16) * 60 + n(17..19),
-                        place: f.place.and_then(|p| towns.at(p.0, p.1)).map(|s| [s.name, s.region, s.country]),
+                        place: spot.as_ref().map(|s| [s.name.as_ref(), s.region.as_ref(), s.country.as_ref()]),
                         at: f.place,
-                        words: folder.to_lowercase(),
+                        words: vec![folder],
                         ..Default::default()
                     }
                 })

@@ -203,9 +203,7 @@ impl Item {
     }
 
     fn seconds(&self) -> i64 {
-        let t = &self.photo.file.taken;
-        glib::DateTime::from_iso8601(&t.replace(' ', "T"), Some(&glib::TimeZone::utc()))
-            .map_or(0, |t| t.to_unix())
+        on_clock(&self.photo.file.taken).unwrap_or(0)
     }
 }
 
@@ -450,12 +448,12 @@ impl State {
                     // A date that is only that of the file says nothing.
                     date: if dated(&i.photo) { (i.year, i.month, i.day) } else { (0, 0, 0) },
                     time: clock(11..13) * 3600 + clock(14..16) * 60 + clock(17..19),
-                    place: i.spot.as_ref().map(|s| [s.name.clone(), s.region.clone(), s.country.clone()]),
+                    place: i.spot.as_ref().map(|s| [s.name.as_str(), s.region.as_str(), s.country.as_str()]),
                     at: i.photo.file.place,
-                    people: i.people.clone(),
+                    people: &i.people,
                     favourite: i.photo.favourite,
                     sharpness: i.photo.sharpness,
-                    words: albums.chain([i.words.as_str()]).collect::<Vec<_>>().join("\n").to_lowercase(),
+                    words: albums.chain([i.words.as_str()]).collect(),
                 }
             })
             .collect();
@@ -729,8 +727,27 @@ fn persons(faces: Vec<Face>, names: Vec<(i64, String)>) -> Vec<Person> {
 
 /// Is the date from the photo itself, or only when the file last changed?
 fn dated(p: &Photo) -> bool {
-    let file = gtk::glib::DateTime::from_unix_local(p.file.modified).and_then(|t| t.format("%Y-%m-%d %H:%M:%S"));
-    file.map_or(true, |t| t != p.file.taken)
+    let Some(taken) = on_clock(&p.file.taken) else { return true };
+    let apart = taken - p.file.modified;
+    // No place on Earth has a clock like that: there is no need to ask.
+    if apart.abs() > 15 * 3600 || apart % 900 != 0 {
+        return true;
+    }
+    glib::DateTime::from_unix_local(p.file.modified).map_or(true, |t| t.utc_offset().as_seconds() != apart)
+}
+
+/// Seconds since 1970 of `2026-08-14 18:42:10`, as if clocks were the same
+/// everywhere. Asked for every photo after each change, so it must be quick.
+fn on_clock(t: &str) -> Option<i64> {
+    let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Years begin in March here: a leap day is the last one.
+    let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + d - 719_469;
+    Some(days * 86400 + n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19)?)
 }
 
 /// One item for each shot. A RAW hides behind the picture that was made of
@@ -853,6 +870,15 @@ mod tests {
         assert_eq!(ids(&s, "car 2026"), [3, 2, 1], "a year is a fact");
         let album = Album { id: 1, name: String::new(), query: Some("car".into()), group: String::new(), photos: HashSet::new() };
         assert_eq!(s.in_album(&album).iter().map(|i| i.id()).collect::<Vec<_>>(), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn the_clock_counts_like_glib() {
+        for n in (-2_000_000_000i64..4_000_000_000).step_by(86_399 * 97) {
+            let text = glib::DateTime::from_unix_utc(n).unwrap().format("%Y-%m-%d %H:%M:%S").unwrap();
+            assert_eq!(on_clock(&text), Some(n), "{text}");
+        }
+        assert_eq!((on_clock(""), on_clock("0000-00-00 00:00:00"), on_clock("words, words, words")), (None, None, None));
     }
 
     #[test]
