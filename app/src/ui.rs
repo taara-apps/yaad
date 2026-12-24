@@ -85,7 +85,7 @@ pub struct Ui {
     trail: RefCell<Vec<Page>>,
     group: Cell<Group>,
     picked: RefCell<Option<BTreeSet<i64>>>,
-    room: Cell<Room>,
+    pub room: Cell<Room>,
     space: Cell<Space>,
     width: Cell<i32>,
     scanning: Cell<bool>,
@@ -699,8 +699,13 @@ impl Ui {
         let act = |name: &str, keys: &[&str], f: fn(&Rc<Ui>)| {
             let a = gio::SimpleAction::new(name, None);
             let me = self.clone();
-            let quit = name == "quit";
+            let (quit, all) = (name == "quit", name == "select-all");
             a.connect_activate(move |_, _| {
+                // The words in a field, when that is where the person is.
+                let field = gtk::prelude::GtkWindowExt::focus(&me.window).and_downcast::<gtk::Text>();
+                if let Some(field) = field.filter(|_| all) {
+                    return field.select_region(0, -1);
+                }
                 // Not behind the back of an open dialog.
                 if quit || me.window.visible_dialog().is_none() {
                     f(&me);
