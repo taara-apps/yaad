@@ -104,8 +104,11 @@ tooltip.background { border-radius: 9999px; background-color: @t_inkline; color:
 .cover, .tile .cover { border-radius: 16px; background-color: @t_fill; }
 .tile.album { border-radius: 16px; }
 .badge { margin: 6px; min-height: 24px; padding: 0 8px; border-radius: 9999px; background-color: alpha(black, 0.6); color: white; font-size: 12px; font-weight: 400; }
-.loved { margin: 8px; color: white; -gtk-icon-shadow: 0 1px 3px alpha(black, 0.6); }
+.loved { margin: 6px; padding: 4px; border-radius: 9999px; background-color: alpha(black, 0.6); color: white; }
 .picked .ring { border-radius: 8px; border: 3px solid @accent_bg_color; box-shadow: inset 0 0 0 3px @view_bg_color; }
+.tile:focus-visible { outline: none; }
+.tile.album:focus-visible { outline: 2px solid @accent_bg_color; outline-offset: 4px; }
+.tile:focus-visible .ring { border-radius: 8px; border: 3px solid white; box-shadow: inset 0 0 0 3px black; }
 .tick { margin: 12px; min-width: 20px; min-height: 20px; border-radius: 7px; background-color: alpha(white, 0.85); box-shadow: inset 0 0 0 1px #8a939c; -gtk-icon-size: 14px; }
 .picked .tick { background-color: @accent_bg_color; color: @accent_fg_color; box-shadow: none; }
 
