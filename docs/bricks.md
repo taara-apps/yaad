@@ -16,6 +16,7 @@ command-line tool put them together.
 | `raw` | Makes a picture from what the sensor of a camera saw | `yaad-brick develop a.nef 2560 a.jpg` |
 | `tidy` | Colours, sharpness, likeness, without a model | `yaad-brick look a.jpg` |
 | `update` | Asks github.com for a newer version, when told to | `yaad-brick update` |
+| `meaning` | Turns words and photos into numbers and compares them; `models` runs the networks | `yaad-brick find SEE.onnx READ.onnx tokenizer.model "red boat" *.jpg` |
 | `models` | Runs the models people add | `yaad-brick model try my-model a.jpg` |
 
 ## Rules

@@ -18,6 +18,8 @@ const HELP: &str = "Yaad's bricks, one at a time.
   yaad-brick faces YUNET NET LIMIT PHOTO…   who is in them; NET is AuraFace, or SFace
                                     if its file is called so, and LIMIT how
                                     alike two faces must be, 0 to 1
+  yaad-brick find SEE READ LIST WORDS PHOTO…   how well photos fit the words, with the
+                                    two networks of SigLIP 2 and its tokenizer.model
   yaad-brick fetch URL SIZE SUM TO  downloads a file whose size and SHA-256 are known
   yaad-brick computer               which models suit this computer
   yaad-brick update                 is there a newer Yaad? (asks github.com)
@@ -127,6 +129,7 @@ fn run(args: &[&str]) -> Result<(), String> {
         ["faces", yunet, net, limit, photos @ ..] if !photos.is_empty() => {
             faces(yunet, net, limit.parse().map_err(|_| "LIMIT is a number, such as 0.4")?, photos)?;
         }
+        ["find", see, read, list, words, photos @ ..] if !photos.is_empty() => find(see, read, list, words, photos)?,
         ["model", "try", folder, photo] => {
             let mut s = yaad_models::Session::open(&pack(folder)?, threads())?;
             // The model gets what the app would give it.
@@ -176,6 +179,31 @@ fn faces(yunet: &str, net: &str, limit: f32, photos: &[&str]) -> Result<(), Stri
         found.iter().zip(&numbers).map(|(f, n)| Known { photo: f.0 as i64, numbers: n, ..Known::default() }).collect();
     for ((n, _, f), who) in found.iter().zip(yaad_faces::group(&known, limit)) {
         println!("{who}\t{}\t{:.0} × {:.0} at {:.0}, {:.0}\t{:.2}", photos[*n], f.width, f.height, f.x, f.y, f.sure);
+    }
+    Ok(())
+}
+
+/// Prints how well each photo fits the words, and which ones a search shows.
+fn find(see: &str, read: &str, list: &str, words: &str, photos: &[&str]) -> Result<(), String> {
+    let first = |out: Vec<(String, Vec<f32>)>| {
+        out.into_iter().find(|o| o.0 == "pooler_output").map(|o| o.1).ok_or("This isn't a network of SigLIP 2.".to_owned())
+    };
+    let words = {
+        let list = yaad_meaning::Words::open(Path::new(list))?;
+        first(yaad_models::Net::open(Path::new(read), threads())?.read(list.numbers(words))?)?
+    };
+    let side = yaad_meaning::SIDE;
+    let mut net = yaad_models::Net::open(Path::new(see), threads())?;
+    let mut scores = Vec::new();
+    for (n, photo) in (0..).zip(photos) {
+        let rgb = yaad_thumb::sample(&make(photo, 512)?, side as u32, side as u32);
+        let said = first(net.run([1, 3, side, side], yaad_meaning::numbers(&rgb))?)?;
+        scores.push((n, yaad_meaning::fits(&words, &yaad_meaning::small(&said))));
+    }
+    let shown = yaad_meaning::best(scores.clone(), 0.5).len();
+    scores.sort_by(|a, b| b.1.total_cmp(&a.1));
+    for (i, (n, score)) in scores.iter().enumerate() {
+        println!("{score:.3}\t{}\t{}", if i < shown { "shown" } else { "" }, photos[*n as usize]);
     }
     Ok(())
 }

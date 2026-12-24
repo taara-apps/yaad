@@ -24,6 +24,7 @@ yaad-choose = { path = "../bricks/choose" }
 yaad-faces = { path = "../bricks/faces" }
 yaad-fetch = { path = "../bricks/fetch" }
 yaad-library = { path = "../bricks/library" }
+yaad-meaning = { path = "../bricks/meaning" }
 yaad-models = { path = "../bricks/models" }
 yaad-layout = { path = "../bricks/layout" }
 yaad-query = { path = "../bricks/query" }

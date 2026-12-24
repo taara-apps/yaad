@@ -3798,6 +3798,7 @@ dependencies = [
  "yaad-fetch",
  "yaad-layout",
  "yaad-library",
+ "yaad-meaning",
  "yaad-models",
  "yaad-query",
  "yaad-raw",
@@ -3819,6 +3820,7 @@ dependencies = [
  "yaad-faces",
  "yaad-fetch",
  "yaad-layout",
+ "yaad-meaning",
  "yaad-models",
  "yaad-query",
  "yaad-raw",
@@ -3850,6 +3852,13 @@ name = "yaad-library"
 version = "0.1.0-alpha.1"
 dependencies = [
  "rusqlite",
+]
+
+[[package]]
+name = "yaad-meaning"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "prost",
 ]
 
 [[package]]
