@@ -171,9 +171,20 @@ impl Library {
 
     fn ready(mut db: Connection) -> Result<Library> {
         db.busy_timeout(std::time::Duration::from_secs(10))?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
+        // To read first and write then fails at once if somebody else has
+        // written in between. One that says so from the start waits.
+        db.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
+        // The time to wait doesn't count for this, in a new file.
+        let mut left = 200;
+        while let Err(e) = db.pragma_update(None, "journal_mode", "WAL") {
+            if left == 0 || e.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy) {
+                return Err(e);
+            }
+            left -= 1;
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         db.pragma_update(None, "foreign_keys", true)?;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = db.transaction()?;
         let version: usize = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
         if version > STEPS.len() {
             // Made by a newer Yaad: hands off.
@@ -914,5 +925,32 @@ mod tests {
         assert_eq!(l.phrase("b", "dog").unwrap(), None);
         l.forget(Some("a")).unwrap();
         assert!(all(&l, "a").is_empty() && all(&l, "b").len() == 1 && l.phrase("a", "dog").unwrap().is_none());
+    }
+
+    /// At the first start several parts of Yaad open it at the same time, and
+    /// then they write.
+    #[test]
+    fn many_at_once() {
+        for round in 0..30 {
+            let dir = std::env::temp_dir().join(format!("yaad-many-{}-{round}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let all: Vec<_> = (0..4)
+                .map(|n| {
+                    let db = dir.join("library.db");
+                    std::thread::spawn(move || {
+                        let mut lib = Library::open(&db).map_err(|e| format!("open: {e}"))?;
+                        for i in 0..5 {
+                            lib.put(&[new(&format!("/p/{n}-{i}.jpg"), "2026-01-01 00:00:00")]).map_err(|e| format!("put: {e}"))?;
+                        }
+                        Ok::<_, String>(())
+                    })
+                })
+                .collect();
+            for t in all {
+                assert_eq!(t.join().unwrap(), Ok(()), "round {round}");
+            }
+            assert_eq!(Library::open(&dir.join("library.db")).unwrap().known().unwrap().len(), 20);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }
