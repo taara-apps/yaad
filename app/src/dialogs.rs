@@ -310,16 +310,54 @@ pub fn about(ui: &Rc<Ui>) {
         .version(env!("CARGO_PKG_VERSION"))
         .website("https://taara-apps.github.io")
         .license_type(gtk::License::Gpl30)
+        .developers(["The Taara Apps contributors https://github.com/taara-apps/yaad/graphs/contributors"])
+        .release_notes_version(env!("CARGO_PKG_VERSION"))
+        .release_notes(NEWS)
         .comments("Keep your photos close.\n\nThis is an alpha version. Parts are missing, there are bugs, and an update may not be able to read an older library. Your photo files are not changed.")
         .issue_url("https://github.com/taara-apps/yaad/issues")
         .build();
+    d.add_acknowledgement_section(Some("Typeface"), &["Lexend https://www.lexend.com"]);
     d.present(Some(&ui.window));
+    support(&d);
 }
+
+/// "Support Taara", under "Report an Issue". The dialog has no place for it,
+/// so it goes in the dialog's own list, or among the details.
+fn support(d: &adw::AboutDialog) {
+    fn find(w: &gtk::Widget, title: &str) -> Option<gtk::Widget> {
+        if w.downcast_ref::<adw::PreferencesRow>().is_some_and(|r| r.title().replace('_', "") == title) {
+            return Some(w.clone());
+        }
+        children(w).iter().find_map(|w| find(w, title))
+    }
+    let issue = find(d.upcast_ref(), "Report an Issue");
+    let Some(list) = issue.and_then(|r| r.parent()).and_downcast::<gtk::ListBox>() else {
+        return d.add_link("Support Taara", DONATE);
+    };
+    let row = adw::ActionRow::builder().title("Support Taara").activatable(true).tooltip_text(DONATE).build();
+    row.add_suffix(&gtk::Image::from_icon_name("yaad-link-symbolic"));
+    row.connect_activated(|r| {
+        let on = r.root().and_downcast::<gtk::Window>();
+        gtk::UriLauncher::new(DONATE).launch(on.as_ref(), gio::Cancellable::NONE, |_| ());
+    });
+    list.append(&row);
+}
+
+pub const DONATE: &str = "https://ko-fi.com/taaraapps";
+
+/// What is new in this version, for About.
+const NEWS: &str = "<p>The first version. It has:</p>\
+    <ul>\
+    <li>A timeline of your photos by year, month or day</li>\
+    <li>Albums, album groups, and smart albums that fill themselves</li>\
+    <li>Search by date, season, colour or name</li>\
+    <li>Models that you add yourself, for tags, captions and text</li>\
+    </ul>";
 
 // ------------------------------------------------------------ preferences
 
 /// A setting: what it is, a line about it, and the control.
-fn row(name: &str, about: &str, control: Option<&gtk::Widget>) -> gtk::ListBoxRow {
+pub fn row(name: &str, about: &str, control: Option<&gtk::Widget>) -> gtk::ListBoxRow {
     let b = gtk::Box::builder().spacing(12).margin_top(8).margin_bottom(8).build();
     let t = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).valign(gtk::Align::Center).build();
     t.append(&words(name, "setting"));
@@ -335,7 +373,7 @@ fn row(name: &str, about: &str, control: Option<&gtk::Widget>) -> gtk::ListBoxRo
     gtk::ListBoxRow::builder().child(&b).activatable(false).name(format!("{name}\n{about}")).css_classes(["set"]).build()
 }
 
-fn switch(name: &str, on: bool, f: impl Fn(bool) + 'static) -> gtk::Widget {
+pub fn switch(name: &str, on: bool, f: impl Fn(bool) + 'static) -> gtk::Widget {
     let s = gtk::Switch::builder().active(on).build();
     s.update_property(&[gtk::accessible::Property::Label(name)]);
     s.connect_active_notify(move |s| f(s.is_active()));
@@ -352,12 +390,17 @@ fn group(page: &gtk::Box, title: &str) -> gtk::ListBox {
 }
 
 /// The pages of Preferences, in order.
-const TABS: [(&str, &str); 3] =
-    [("General", "yaad-general-symbolic"), ("Smart Features", "yaad-smart-symbolic"), ("Models", "yaad-models-symbolic")];
+const TABS: [(&str, &str); 4] = [
+    ("General", "yaad-general-symbolic"),
+    ("Smart Features", "yaad-smart-symbolic"),
+    ("Models", "yaad-models-symbolic"),
+    ("Privacy", "yaad-lock-symbolic"),
+];
 const MODELS: usize = 2;
 
 /// What people type for a setting that has another name.
-const ALSO: [(&str, &str); 7] = [
+const ALSO: [(&str, &str); 8] = [
+    ("Check for Updates Automatically", "internet online network version"),
     ("Style", "dark mode light theme appearance colour color"),
     ("Watch for New Photos", "import folder"),
     ("Fuzzy Search", "spelling typo mistakes"),
@@ -399,7 +442,8 @@ impl Prefs {
         match tab {
             0 => fill_general(&self.ui, page),
             1 => fill_smart(&self.ui, page, &go),
-            _ => fill_models(&self.ui, page, job, &go),
+            MODELS => fill_models(&self.ui, page, job, &go),
+            _ => group(page, "Internet").append(&crate::updates::auto_row(&self.ui)),
         }
     }
 

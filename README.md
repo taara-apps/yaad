@@ -27,6 +27,7 @@ the file moves to the computer's own Trash.
 - Favourites, folders, albums, album groups, and smart albums that keep a search up to date
 - Search by date, season, colour or file name, even with a typing mistake
 - A photo view with zoom and the camera's details
+- A check for new versions, when you ask or once a day. It is off until you turn it on
 - Light and dark styles, and layouts for phones and tablets
 - Tags, captions and text from a [model you add yourself](docs/models.md). Yaad comes with none.
 

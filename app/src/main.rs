@@ -9,6 +9,7 @@ mod settings;
 mod state;
 mod thumbs;
 mod ui;
+mod updates;
 mod viewer;
 mod work;
 mod wrap;
@@ -38,6 +39,7 @@ fn main() -> glib::ExitCode {
         match ui::Ui::new(app) {
             Ok(ui) => {
                 ui.window.present();
+                updates::watch(&ui);
                 open.replace(Some(ui));
             }
             Err(e) => dialogs::cannot_start(app, &e),

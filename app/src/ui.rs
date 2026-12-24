@@ -161,10 +161,16 @@ impl Ui {
         let menu = gio::Menu::new();
         let main = gio::Menu::new();
         main.append(Some("New Album…"), Some("win.new-album"));
-        main.append(Some("Preferences"), Some("win.preferences"));
-        main.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
-        main.append(Some("About Yaad"), Some("win.about"));
         menu.append_section(None, &main);
+        let more = gio::Menu::new();
+        more.append(Some("Preferences"), Some("win.preferences"));
+        more.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
+        more.append(Some("Check for Updates…"), Some("win.updates"));
+        menu.append_section(None, &more);
+        let taara = gio::Menu::new();
+        taara.append(Some("Donate to Taara"), Some("win.donate"));
+        taara.append(Some("About Yaad"), Some("win.about"));
+        menu.append_section(None, &taara);
         ends.append(
             &gtk::MenuButton::builder()
                 .icon_name("open-menu-symbolic")
@@ -450,6 +456,19 @@ impl Ui {
             toast.connect_button_clicked(move |_| undo(&me));
         }
         self.toasts.add_toast(toast);
+    }
+
+    /// A message that leads somewhere.
+    pub fn tell(self: &Rc<Self>, text: &str, button: &str, seconds: u32, f: impl Fn(&Rc<Ui>) + 'static) {
+        let toast = adw::Toast::builder().title(glib::markup_escape_text(text)).button_label(button).timeout(seconds).build();
+        let me = self.clone();
+        toast.connect_button_clicked(move |_| f(&me));
+        self.toasts.add_toast(toast);
+    }
+
+    /// In the browser.
+    pub fn open(&self, address: &str) {
+        gtk::UriLauncher::new(address).launch(Some(&self.window), gio::Cancellable::NONE, |_| ());
     }
 
     // -------------------------------------------------------- doing things
@@ -761,6 +780,8 @@ impl Ui {
         act("zoom-out", &["<Ctrl>minus", "<Ctrl>KP_Subtract"], |ui| ui.viewer.zoom_by(-0.5));
         act("preferences", &["<Ctrl>comma"], crate::dialogs::preferences);
         act("shortcuts", &["<Ctrl>question"], crate::dialogs::shortcuts);
+        act("updates", &[], crate::updates::check);
+        act("donate", &[], |ui| ui.open(crate::dialogs::DONATE));
         act("about", &[], crate::dialogs::about);
         act("quit", &["<Ctrl>q"], |ui| ui.window.close());
 

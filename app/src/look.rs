@@ -124,7 +124,7 @@ fn add_font(path: &std::path::Path) {
 mod tests {
     #[test]
     fn every_icon_the_window_asks_for_is_there() {
-        for source in [include_str!("ui.rs"), include_str!("viewer.rs"), include_str!("dialogs.rs"), include_str!("grid.rs")] {
+        for source in [include_str!("ui.rs"), include_str!("viewer.rs"), include_str!("dialogs.rs"), include_str!("updates.rs"), include_str!("grid.rs")] {
             for part in source.split("\"yaad-").skip(1) {
                 let name = part.split('"').next().unwrap_or_default();
                 if let Some(name) = name.strip_suffix("-symbolic") {

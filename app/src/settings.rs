@@ -26,6 +26,10 @@ pub struct Settings {
     pub recent: Vec<String>,
     pub row: f64,
     pub sidebar: bool,
+    /// Look for a newer Yaad once a day. Off until somebody asks for it.
+    pub updates: bool,
+    /// When it last looked, in seconds since 1970.
+    pub checked: i64,
 }
 
 impl Default for Settings {
@@ -45,6 +49,8 @@ impl Default for Settings {
             recent: Vec::new(),
             row: 172.0,
             sidebar: true,
+            updates: false,
+            checked: 0,
         }
     }
 }

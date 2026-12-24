@@ -190,3 +190,8 @@ button.pickone, togglebutton.pickone { border-radius: 999px; }
 .tabs > button.on { background-color: @accent_bg_color; color: @accent_fg_color; font-weight: 600; }
 entry.find { min-height: 36px; box-shadow: none; }
 entry.find:focus-within { box-shadow: inset 0 0 0 2px @accent_color; }
+
+/* ------------------------------------------------------------ updates */
+.plate { min-width: 56px; min-height: 56px; border-radius: 16px; background-color: @t_fill; }
+.dot { min-width: 32px; min-height: 32px; border-radius: 9999px; background-color: @t_fill; }
+.foot { border-top: 1px solid @t_separator; }
