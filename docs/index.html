@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Yaad: a photo library for Linux</title>
+<meta name="description" content="A photo library for Linux that works offline. Timeline, search, albums, and models you add yourself. In alpha.">
+<meta property="og:title" content="Yaad">
+<meta property="og:description" content="Keep your photos close. A photo library for Linux that works offline.">
+<meta property="og:image" content="https://taara-apps.github.io/yaad/images/timeline.webp">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/lexend-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="wrap">
+<header class="top">
+  <a class="home" href="https://taara-apps.github.io/"><img src="taara-mark.svg" width="28" height="28" alt="">Taara</a>
+  <a class="opt" href="#search">Search</a><a class="opt" href="#models">Models</a><a href="#build">Build</a><a href="https://github.com/taara-apps/yaad">GitHub</a>
+</header>
+<main id="main">
+
+<section class="hero">
+  <div class="grain rose">
+    <img class="icon" src="icon.svg" width="264" height="264" alt="">
+    <div class="txt">
+      <span class="alpha">Alpha</span>
+      <h1>Yaad</h1>
+      <p class="tag">Keep your photos close.</p>
+      <p>A photo library for the pictures on your computer. It sorts them by date, finds them by what you remember, and works offline.</p>
+      <ul class="facts"><li>Linux</li><li>Free, open source</li><li>No account</li></ul>
+    </div>
+    <div class="phone"><img src="images/phone.webp" width="760" height="1668" alt="Yaad in a phone-sized window, with famous old photos"></div>
+  </div>
+  <div class="ctas"><a class="btn go" href="#build">Build Yaad</a><a class="btn" href="https://github.com/taara-apps/yaad">See the Code</a></div>
+</section>
+
+<section aria-label="Photos">
+  <div class="wall big-wall">
+    <img src="images/photos/earthrise.webp" width="480" height="480" style="--a:1.00" alt="Earth over the edge of the Moon, 1968">
+    <img src="images/photos/migrant-mother.webp" width="368" height="480" style="--a:0.77" alt="Migrant Mother, 1936">
+    <img src="images/photos/mulberry-street.webp" width="652" height="480" style="--a:1.36" alt="Mulberry Street, New York, about 1900">
+    <img src="images/photos/eiffel-tower.webp" width="345" height="480" style="--a:0.72" alt="The Eiffel Tower, about 1890">
+    <img src="images/photos/engine-3266.webp" width="644" height="480" style="--a:1.34" alt="A steam engine in Chicago, 1943">
+    <img src="images/photos/albert-einstein.webp" width="387" height="480" style="--a:0.81" alt="Albert Einstein, 1947">
+    <img src="images/photos/first-flight.webp" width="681" height="480" style="--a:1.42" alt="The first flight of the Wright brothers, 1903">
+    <img src="images/photos/march-on-washington.webp" width="753" height="480" style="--a:1.57" alt="The March on Washington, 1963">
+    <img src="images/photos/free-flight.webp" width="476" height="480" style="--a:0.99" alt="Bruce McCandless floating above the Earth, 1984">
+    <img src="images/photos/shepherd.webp" width="354" height="480" style="--a:0.74" alt="A shepherd with a horse and a dog, Montana, 1942">
+    <img src="images/photos/the-horse-in-motion.webp" width="770" height="480" style="--a:1.60" alt="The Horse in Motion, 1878">
+    <img src="images/photos/abraham-lincoln.webp" width="401" height="480" style="--a:0.84" alt="Abraham Lincoln, 1865">
+    <img src="images/photos/buzz-aldrin.webp" width="479" height="480" style="--a:1.00" alt="Buzz Aldrin on the Moon, 1969">
+    <img src="images/photos/emir-of-bukhara.webp" width="522" height="480" style="--a:1.09" alt="The Emir of Bukhara, 1911">
+    <img src="images/photos/san-francisco-1906.webp" width="1000" height="392" style="--a:2.55" alt="San Francisco after the earthquake, 1906">
+    <img src="images/photos/harriet-tubman.webp" width="299" height="480" style="--a:0.62" alt="Harriet Tubman, about 1868">
+    <img src="images/photos/pie-town.webp" width="628" height="480" style="--a:1.31" alt="The Whinery family, Pie Town, 1940">
+    <img src="images/photos/suffrage-parade.webp" width="689" height="480" style="--a:1.44" alt="Inez Milholland at the suffrage parade, 1913">
+    <img src="images/photos/cosmic-cliffs.webp" width="830" height="480" style="--a:1.73" alt="The Carina Nebula from the Webb telescope, 2022">
+    <img src="images/photos/ferris-wheel.webp" width="335" height="480" style="--a:0.70" alt="A Ferris wheel in Vermont, 1941">
+  </div>
+  <p class="small dim" style="margin-top:12px">Photos everyone can use: a few that made history. <a href="#credits">Who took them</a></p>
+</section>
+
+<section id="timeline">
+  <div class="head"><h2>A layout that follows your photos</h2><p>A tall photo gets height, a wide one gets width, and your favourites get more room. No photo is cut to a square, and the order stays the same. Step back to months and years when you’re looking for a time.</p></div>
+  <div class="grain rose stage">
+    <div class="seg" role="group" aria-label="View" data-for="t-shot">
+      <button type="button" aria-pressed="false" data-img="years" data-alt="Yaad’s Years view, one picture for each year">Years</button>
+      <button type="button" aria-pressed="false" data-img="months" data-alt="Yaad’s Months view, one picture for each month">Months</button>
+      <button type="button" aria-pressed="true" data-img="timeline" data-alt="Yaad’s photos, laid out in their own shapes">All</button>
+      <button type="button" aria-pressed="false" data-img="timeline-dark" data-alt="Yaad’s timeline in the dark style">Dark</button>
+    </div>
+    <img class="shot" id="t-shot" src="images/timeline.webp" width="1600" height="1013" loading="lazy" alt="Yaad’s photos, laid out in their own shapes">
+  </div>
+</section>
+
+<section id="search">
+  <div class="head"><h2>Search for what you remember</h2><p>A year, a season, a colour, a file name. Add a model and you can also ask for what’s in the photo, or the words on a sign. Spelling mistakes are fine.</p></div>
+  <div class="grain gold find">
+    <div class="pills" role="group" aria-label="Try a search" id="asks">
+      <button type="button" aria-pressed="true" data-ask="moon">moon</button><button type="button" aria-pressed="false" data-ask="freedom">freedom</button><button type="button" aria-pressed="false" data-ask="birds in spring">birds in spring</button><button type="button" aria-pressed="false" data-ask="portriat">portriat</button><button type="button" aria-pressed="false" data-ask="1942">1942</button><button type="button" aria-pressed="false" data-ask="paris">paris</button>
+    </div>
+    <div class="box" aria-live="polite">
+      <div class="field"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m16.2 16.2 4.8 4.8"/></svg><span id="asked">moon</span></div>
+      <div class="chips"><div class="dim">Yaad looked for</div><div class="chips" id="chips"><span>Thing <b>Moon</b></span></div></div>
+      <p class="small" id="mended" hidden>Showing results for <b>“portrait”</b>.</p>
+      <div class="wall" id="hits"><img src="images/photos/buzz-aldrin.webp" alt="buzz aldrin" style="--a:1.0"><img src="images/photos/bootprint.webp" alt="bootprint" style="--a:1.0"><img src="images/photos/flag-1.webp" alt="flag 1" style="--a:1.01"><img src="images/photos/flag-2.webp" alt="flag 2" style="--a:0.97"><img src="images/photos/earthrise.webp" alt="earthrise" style="--a:1.0"></div>
+    </div>
+  </div>
+</section>
+
+<section class="grain night look" id="photo">
+  <div class="head"><h2>Look closely</h2><p>Zoom in, move through the photos with the arrow keys, and open the details to see when and where a photo was taken, and with which camera. Text in a photo can be copied.</p></div>
+  <div class="seg" role="group" aria-label="Photo" data-for="v-shot">
+    <button type="button" aria-pressed="true" data-img="viewer" data-alt="Earthrise in Yaad, with its caption, albums and date">Earthrise</button>
+    <button type="button" aria-pressed="false" data-img="signs" data-alt="The March on Washington in Yaad, with the words of the signs at the side and a Copy Text button">Words on a sign</button>
+  </div>
+  <img class="shot" id="v-shot" src="images/viewer.webp" width="1600" height="1013" loading="lazy" alt="Earthrise in Yaad, with its caption, albums and date">
+</section>
+
+<section id="albums">
+  <div class="head"><h2>Albums that fill themselves</h2><p>Put photos in an album by hand and keep albums together in groups. Or save a search as a smart album: Trains and Space here pick up new photos as they arrive.</p></div>
+  <div class="grain teal stage"><img class="shot" src="images/albums.webp" width="1600" height="1013" loading="lazy" alt="Yaad’s albums in the groups History and Everyday, and smart albums"></div>
+</section>
+
+<section class="grain violet model" id="models">
+  <div class="head"><h2>Bring your own model</h2><p>Yaad comes without models and works without them. If you want tags, captions or the text in photos, you choose the model that writes them, and it can run on your own computer.</p></div>
+  <div class="two">
+    <img class="shot" src="images/models.webp" width="1515" height="1196" loading="lazy" alt="The Models page in Preferences, with a model for things, text in photos and captions">
+    <ul class="steps">
+      <li><h3>An ONNX file</h3><p>An image classifier and a list of its labels.</p></li>
+      <li><h3>A server you already run</h3><p>Ollama, llama.cpp, or another with the same API.</p></li>
+      <li><h3>A program in any language</h3><p>Yaad sends it one line per photo, and it answers with one:</p></li>
+    </ul>
+  </div>
+  <pre class="code" style="margin-top:28px" tabindex="0">→ {"id": 1, "cmd": "look", "arg": {"path": "/…/for-models.jpg"}}
+← {"id": 1, "ok": true, "data": {"tags": ["Cat"], "caption": "A tabby kitten among daisies", "text": ""}}</pre>
+  <p style="margin-top:20px"><a href="https://github.com/taara-apps/yaad/blob/main/docs/models.md">How to add a model</a></p>
+</section>
+
+<section id="more">
+  <div class="head"><h2>And day to day</h2></div>
+  <div class="cards">
+    <article class="grain rose wide"><h3>Three of the same kitten</h3><p>Photos taken moments apart are kept as one stack, so the timeline stays short. Open the stack to see them all.</p>
+      <div class="in"><div class="stack on" id="kittens"><img src="images/photos/kitten-1.webp" alt="A tabby kitten among daisies" loading="lazy"><img src="images/photos/kitten-2.webp" alt="" loading="lazy"><img src="images/photos/kitten-3.webp" alt="" loading="lazy"></div>
+      <div class="row"><button class="switch" type="button" role="switch" aria-checked="true" id="stack"><i></i>Stack similar photos</button><span class="dim" id="many">1 stack</span></div></div></article>
+    <article class="grain gold"><h3>Hands on the keyboard</h3><p>All of them are listed in the menu.</p>
+      <div class="in keys"><div>Search<kbd>Ctrl F</kbd></div><div>Select all<kbd>Ctrl A</kbd></div><div>Preferences<kbd>Ctrl ,</kbd></div></div></article>
+    <article class="grain teal"><h3>Time to change your mind</h3><p>A deleted photo waits in Yaad’s Trash for 30 days. After that the file moves to the computer’s own Trash.</p>
+      <ul class="in list"><li><img src="images/photos/roundhouse.webp" alt="" loading="lazy"><span><b>roundhouse</b><span class="dim">30 days left</span></span></li><li><img src="images/photos/espresso.webp" alt="" loading="lazy"><span><b>espresso</b><span class="dim">12 days left</span></span></li></ul></article>
+    <article class="grain violet wide"><h3>Your folders stay as they are</h3><p>Yaad reads the photos where they already are, and never edits them. Browse by folder if that’s how you think.</p>
+      <ul class="in list"><li><img src="images/photos/buzz-aldrin.webp" alt="" loading="lazy"><span><b>NASA/Apollo 11</b><span class="dim">4 photos</span></span></li><li><img src="images/photos/engine-3266.webp" alt="" loading="lazy"><span><b>Library of Congress</b><span class="dim">29 photos</span></span></li><li><img src="images/photos/cat.webp" alt="" loading="lazy"><span><b>Phone/2026</b><span class="dim">12 photos</span></span></li></ul></article>
+  </div>
+</section>
+
+<section class="grain rose narrow">
+  <div><h2>It fits a small window too</h2><p>The same app runs on a desktop, a tablet and a Linux phone. The layout follows the size of the window.</p></div>
+  <div class="phones">
+    <div class="phone"><img src="images/phone-library.webp" width="760" height="1668" loading="lazy" alt="Library in a phone-sized window"></div>
+    <div class="phone"><img src="images/phone-search.webp" width="760" height="1668" loading="lazy" alt="A search for horse in a phone-sized window"></div>
+    <div class="phone"><img src="images/phone-dark.webp" width="760" height="1668" loading="lazy" alt="The timeline in the dark style"></div>
+  </div>
+</section>
+
+<section class="two" id="private">
+  <div><h2>Your photos stay on your computer</h2><p style="margin-top:16px;max-width:460px">There’s no account, no cloud and no tracking. This page doesn’t track you either.</p></div>
+  <dl class="net">
+    <div><dt>Update check</dt><dd>Off until you turn it on or ask. It reads the newest version number from github.com and sends nothing about you.</dd></div>
+    <div><dt>A model server</dt><dd>Only if you set one up. Yaad then sends small copies of your photos to the address you typed.</dd></div>
+    <div><dt>Anything else</dt><dd>Nothing. Yaad works without a connection.</dd></div>
+  </dl>
+</section>
+
+<section>
+  <div class="head"><h2>What’s there, and what isn’t yet</h2><p>Yaad is in alpha. Keep a backup of your photos, and don’t make it your only photo app. An update may lose your albums and favourites.</p></div>
+  <div class="cols">
+    <div><h3>Works now</h3><ul><li>Timeline, favourites and folders</li><li>Albums, groups and smart albums</li><li>Search that forgives typing mistakes</li><li>Tags, captions and text, with a model you add</li><li>JPEG, PNG, WebP, GIF, TIFF and BMP</li></ul></div>
+    <div><h3>Missing</h3><ul><li>HEIC and RAW photos, and videos</li><li>People and pets</li><li>Places on a map</li><li>Memories</li><li>The editor, import and sharing</li></ul></div>
+  </div>
+</section>
+
+<section class="grain gold build" id="build">
+  <div class="two">
+    <div><img src="icon.svg" width="84" height="84" alt=""><h2 style="margin:16px 0">Build it and try it</h2>
+      <p>There are no packages yet. You need GTK 4.14, libadwaita 1.5 and Rust 1.95 or later. If your system’s Rust is older, get it from <a href="https://rustup.rs">rustup.rs</a>.</p>
+      <p>Yaad opens the photos in ~/Pictures. You can choose another folder in Preferences.</p>
+      <p>Something broken? <a href="https://github.com/taara-apps/yaad/issues">Open an issue</a>.</p></div>
+    <div class="in">
+      <div class="seg" role="group" aria-label="System" id="systems"><button type="button" aria-pressed="true" data-os="ubuntu">Ubuntu, Debian</button><button type="button" aria-pressed="false" data-os="fedora">Fedora</button></div>
+      <pre class="code" id="commands" tabindex="0"><span id="need">sudo apt install build-essential pkg-config \
+  libgtk-4-dev libadwaita-1-dev</span>
+git clone https://github.com/taara-apps/yaad
+cd yaad
+cargo run --release</pre>
+      <button class="btn go copy" type="button" id="copy">Copy</button>
+      <p class="small dim">Tried on Ubuntu 24.04. If it doesn’t build on your system, please say so in an issue.</p>
+    </div>
+  </div>
+</section>
+
+<section class="credits small dim" id="credits">
+  <h3 style="color:var(--text)">About the photos</h3>
+  <p>The pictures of the app are real, and so are the photos in it. The old ones come from NASA and the Library of Congress. They are in the public domain, or have no known restrictions on use. NASA and the Library have nothing to do with Yaad.</p>
+  <ul class="who">
+<li><a href="https://images.nasa.gov/details/as08-14-2383">Earthrise</a><span>William Anders, Apollo 8, 1968</span></li>
+<li><a href="https://images.nasa.gov/details/as11-40-5903">Buzz Aldrin, the flag, the boot print</a><span>Apollo 11 crew, 1969</span></li>
+<li><a href="https://images.nasa.gov/details/as17-148-22727">The Blue Marble</a><span>Apollo 17 crew, 1972</span></li>
+<li><a href="https://images.nasa.gov/details/s84-27017">Free flight</a><span>Robert Gibson, STS-41-B, 1984</span></li>
+<li><a href="https://images.nasa.gov/details/s65-30429">First American spacewalk</a><span>James McDivitt, Gemini 4, 1965</span></li>
+<li><a href="https://images.nasa.gov">Katherine Johnson, first Shuttle launch, Curiosity, Pluto</a><span>NASA, 1962 to 2015</span></li>
+<li><a href="https://images.nasa.gov/details/GSFC_20171208_Archive_e000842">Pillars of Creation</a><span>NASA, ESA, Hubble Heritage Team, 2014</span></li>
+<li><a href="https://images.nasa.gov/details/carina_nebula">Cosmic Cliffs</a><span>NASA, ESA, CSA, STScI, 2022</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/ppmsca.40464">Robert Cornelius</a><span>Robert Cornelius, 1839</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/ppmsca.19469">Abraham Lincoln</a><span>Alexander Gardner, 1865</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/ppmsca.54230">Harriet Tubman</a><span>Benjamin F. Powelson, about 1868</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/ppmsca.06607">The Horse in Motion</a><span>Eadweard Muybridge, 1878</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/ppmsca.56175">Frederick Douglass</a><span>C. F. Conly, print from the 1880s, negative of 1876</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/ppmsc.05221">Eiffel Tower and Notre-Dame</a><span>Photochrom prints, about 1890 to 1900</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/cph.3g04637">Mulberry Street</a><span>Detroit Photographic Company, about 1900</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/ppprs.00626">First flight</a><span>John T. Daniels, 1903</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/ppmsca.07823">San Francisco in ruins</a><span>George R. Lawrence, 1906</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/prokc.21886">Emir of Bukhara</a><span>Sergei Prokudin-Gorskii, 1911</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/ppmsc.00031">Suffrage parade</a><span>Bain News Service, 1913</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/fsa.8b29516">Migrant Mother</a><span>Dorothea Lange, 1936</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/fsac.1a34169">Pie Town, the shepherd</a><span>Russell Lee, 1940, 1942</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/fsac.1a34702">Trains, the caboose and the Ferris wheel</a><span>Jack Delano, 1941 to 1943</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/fsa.8b14845">Ella Watson</a><span>Gordon Parks, 1942</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/fsac.1a35371">At work on a bomber, the sextant</a><span>Alfred T. Palmer, 1942, 1943</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/cph.3b46036">Albert Einstein</a><span>Orren Jack Turner, 1947</span></li>
+<li><a href="https://hdl.loc.gov/loc.pnp/ds.04411">March on Washington</a><span>Warren K. Leffler, 1963</span></li>
+  </ul>
+  <p>The cat, the kitten, the birds, the coffee and the other everyday photos are free for any use (CC0), from <a href="https://github.com/BuddiesOfBudgie/budgie-backgrounds">Budgie Backgrounds</a>, the <a href="https://github.com/elementary/wallpapers">elementary wallpapers</a> (tulips by Leigh Kendell) and <a href="https://scikit-image.org">scikit-image</a>. Their dates and places are made up.</p>
+  <p>The old photos carry the date their archive gives. Where that’s only a year, or a guess, we picked a day. The scans were cropped at the edges. The tags, captions and sign texts were written for this page: Yaad comes without a model, and yours will write its own.</p>
+</section>
+</main>
+<footer class="dim"><span>Yaad is free software under the GPL, version 3 or later.</span><a href="https://taara-apps.github.io/">Taara apps</a><a href="https://github.com/taara-apps/yaad">Source</a><a href="https://ko-fi.com/taaraapps">Donate</a></footer>
+</div>
+<script src="site.js"></script>
+</body>
+</html>
