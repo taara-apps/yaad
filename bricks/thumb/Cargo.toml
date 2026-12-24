@@ -1,0 +1,13 @@
+[package]
+name = "yaad-thumb"
+description = "Makes small upright copies of photos and keeps them in a cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "tiff", "bmp"] }
+
+[dev-dependencies]
+tempfile = "3"

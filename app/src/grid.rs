@@ -1,0 +1,346 @@
+//! The wall of photos: a list whose rows are headings, photos side by side,
+//! or covers. Only the rows on screen exist, so size doesn't matter.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gtk::glib::BoxedAnyObject;
+use gtk::prelude::*;
+use gtk::{gio, glib};
+
+use crate::thumbs::{Key, Slot, Thumbs};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tile {
+    pub id: i64,
+    pub key: Key,
+    pub says: String,
+    pub width: i32,
+    pub favourite: bool,
+    /// How many photos of this moment there are, if more than one.
+    pub stack: usize,
+    /// Why a search found it.
+    pub why: String,
+}
+
+/// Where a cover leads.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Goal {
+    Month(i32, u32),
+    Year(i32),
+    Thing(String),
+    Photo(i64),
+    Folder(String),
+    Album(i64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cover {
+    /// Nothing to show yet: an empty album.
+    pub key: Option<Key>,
+    pub title: String,
+    pub sub: String,
+    pub goal: Goal,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Line {
+    Heading { title: String, sub: String, month: Option<(i32, u32)> },
+    Photos { tiles: Vec<Tile>, height: i32, gap: i32 },
+    Covers { covers: Vec<Cover>, width: i32, height: i32 },
+    Detail { key: Key, kind: String, title: String, sub: String, album: Option<i64> },
+    Space(i32),
+}
+
+/// What the grid tells the window.
+pub enum Did {
+    Photo(i64),
+    Cover(Goal),
+    EditAlbum(i64),
+}
+
+struct Shown {
+    button: gtk::Button,
+    check: gtk::Image,
+}
+
+pub struct Grid {
+    pub view: gtk::ListView,
+    pub scroll: gtk::ScrolledWindow,
+    store: gio::ListStore,
+    lines: RefCell<Vec<Line>>,
+    side: Cell<i32>,
+    thumbs: Rc<Thumbs>,
+    did: Box<dyn Fn(Did)>,
+    /// Which photos are ticked, while selecting.
+    picked: RefCell<Option<std::collections::BTreeSet<i64>>>,
+    shown: RefCell<HashMap<i64, Shown>>,
+}
+
+impl Grid {
+    pub fn new(thumbs: Rc<Thumbs>, did: impl Fn(Did) + 'static) -> Rc<Grid> {
+        let store = gio::ListStore::new::<BoxedAnyObject>();
+        let factory = gtk::SignalListItemFactory::new();
+        let view = gtk::ListView::builder()
+            .model(&gtk::NoSelection::new(Some(store.clone())))
+            .factory(&factory)
+            .css_classes(["wall"])
+            .build();
+        let scroll = gtk::ScrolledWindow::builder()
+            // Not Never: rows made for a wide window would keep it wide.
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .vexpand(true)
+            .hexpand(true)
+            .child(&view)
+            .build();
+        let me = Rc::new(Grid {
+            view,
+            scroll,
+            store,
+            lines: RefCell::default(),
+            side: Cell::new(48),
+            thumbs,
+            did: Box::new(did),
+            picked: RefCell::default(),
+            shown: RefCell::default(),
+        });
+        let line = |o: &glib::Object| {
+            let li = o.downcast_ref::<gtk::ListItem>().expect("a list item").clone();
+            let line = li.item().and_downcast::<BoxedAnyObject>().map(|b| b.borrow::<Line>().clone());
+            (li, line)
+        };
+        factory.connect_setup(|_, o| {
+            let li = o.downcast_ref::<gtk::ListItem>().expect("a list item");
+            li.set_activatable(false);
+            li.set_selectable(false);
+            li.set_focusable(false);
+        });
+        let weak = Rc::downgrade(&me);
+        factory.connect_bind(move |_, o| {
+            let (Some(me), (li, Some(line))) = (weak.upgrade(), line(o)) else { return };
+            li.set_child(Some(&me.build(&line)));
+        });
+        let weak = Rc::downgrade(&me);
+        factory.connect_unbind(move |_, o| {
+            let (li, l) = line(o);
+            let child = li.child();
+            if let (Some(me), Some(Line::Photos { tiles, .. })) = (weak.upgrade(), l) {
+                let mut shown = me.shown.borrow_mut();
+                for t in tiles {
+                    // The same photo may already be on its new row.
+                    let mine = shown.get(&t.id).is_some_and(|s| {
+                        child.as_ref().is_some_and(|c| s.button.is_ancestor(c))
+                    });
+                    if mine {
+                        shown.remove(&t.id);
+                    }
+                }
+            }
+            li.set_child(gtk::Widget::NONE);
+        });
+        me
+    }
+
+    /// Show these lines, this far from the sides. Those that stay the same
+    /// stay where they are.
+    pub fn set(&self, lines: Vec<Line>, side: i32) {
+        if self.side.replace(side) != side {
+            self.lines.borrow_mut().clear();
+            self.store.remove_all();
+        }
+        let (start, cut, new) = {
+            let old = self.lines.borrow();
+            let same = |a: &Line, b: &Line| a == b;
+            let start = old.iter().zip(&lines).take_while(|(a, b)| same(a, b)).count();
+            let end = old[start..].iter().rev().zip(lines[start..].iter().rev()).take_while(|(a, b)| same(a, b)).count();
+            let new: Vec<BoxedAnyObject> =
+                lines[start..lines.len() - end].iter().cloned().map(BoxedAnyObject::new).collect();
+            (start, old.len() - end - start, new)
+        };
+        self.lines.replace(lines);
+        if cut > 0 || !new.is_empty() {
+            self.store.splice(start as u32, cut as u32, &new);
+        }
+    }
+
+    /// Back to the first line.
+    pub fn top(&self) {
+        if self.store.n_items() > 0 {
+            self.view.scroll_to(0, gtk::ListScrollFlags::NONE, None);
+        }
+        self.scroll.vadjustment().set_value(0.0);
+    }
+
+    pub fn jump(&self, to: (i32, u32)) {
+        let at = self.lines.borrow().iter().position(|l| matches!(l, Line::Heading { month, .. } if *month == Some(to)));
+        let Some(at) = at else { return };
+        // From below, a line comes to rest at the top.
+        self.view.scroll_to(self.store.n_items() - 1, gtk::ListScrollFlags::NONE, None);
+        self.view.scroll_to(at as u32, gtk::ListScrollFlags::NONE, None);
+    }
+
+    pub fn pick(&self, picked: Option<std::collections::BTreeSet<i64>>) {
+        self.picked.replace(picked);
+        for (id, s) in self.shown.borrow().iter() {
+            self.mark(*id, s);
+        }
+    }
+
+    fn mark(&self, id: i64, s: &Shown) {
+        let picked = self.picked.borrow();
+        let on = picked.as_ref().is_some_and(|p| p.contains(&id));
+        s.check.set_visible(picked.is_some());
+        s.check.set_icon_name(on.then_some("yaad-check-symbolic"));
+        for (class, set) in [("picked", on), ("picking", picked.is_some())] {
+            if set {
+                s.button.add_css_class(class);
+            } else {
+                s.button.remove_css_class(class);
+            }
+        }
+        let state = if on { gtk::AccessibleTristate::True } else { gtk::AccessibleTristate::False };
+        if picked.is_some() {
+            s.button.update_state(&[gtk::accessible::State::Pressed(state)]);
+        } else {
+            s.button.reset_state(gtk::AccessibleState::Pressed);
+        }
+    }
+
+    fn build(self: &Rc<Self>, line: &Line) -> gtk::Widget {
+        let side = self.side.get();
+        let page = |orientation, spacing| {
+            gtk::Box::builder().orientation(orientation).spacing(spacing).margin_start(side).margin_end(side).build()
+        };
+        match line {
+            Line::Space(h) => gtk::Box::builder().height_request(*h).build().upcast(),
+            Line::Heading { title, sub, .. } => {
+                let b = page(gtk::Orientation::Vertical, 0);
+                b.set_margin_bottom(12);
+                b.append(&words(title, "section"));
+                if !sub.is_empty() {
+                    b.append(&words(sub, "sub"));
+                }
+                b.upcast()
+            }
+            Line::Photos { tiles, height, gap } => {
+                let b = page(gtk::Orientation::Horizontal, *gap);
+                b.set_margin_bottom(*gap);
+                for t in tiles {
+                    b.append(&self.tile(t, *height));
+                }
+                b.upcast()
+            }
+            Line::Covers { covers, width, height } => {
+                let b = page(gtk::Orientation::Horizontal, 24);
+                b.set_margin_bottom(24);
+                for c in covers {
+                    b.append(&self.cover(c, *width, *height));
+                }
+                b.upcast()
+            }
+            Line::Detail { key, kind, title, sub, album } => {
+                let b = page(gtk::Orientation::Horizontal, 32);
+                b.set_margin_top(24);
+                b.set_margin_bottom(32);
+                let narrow = side < 24;
+                let face = self.picture(Some(key), if narrow { 96 } else { 176 }, if narrow { 96 } else { 176 });
+                face.set_valign(gtk::Align::Center);
+                face.add_css_class("cover");
+                b.append(&face);
+                let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+                text.append(&words(kind, "kind"));
+                text.append(&words(title, "big"));
+                text.append(&words(sub, "sub"));
+                if let Some(id) = *album {
+                    let edit = gtk::Button::builder().label("Edit Album").halign(gtk::Align::Start).margin_top(16).build();
+                    let me = self.clone();
+                    edit.connect_clicked(move |_| (me.did)(Did::EditAlbum(id)));
+                    text.append(&edit);
+                }
+                b.append(&text);
+                b.upcast()
+            }
+        }
+    }
+
+    /// A photo at exactly this size, whatever its own is.
+    fn picture(&self, key: Option<&Key>, width: i32, height: i32) -> gtk::Overlay {
+        let slot = Slot::new(gtk::ContentFit::Cover);
+        if let Some(key) = key {
+            self.thumbs.show(&slot, key);
+        }
+        let size = gtk::Box::builder().width_request(width).height_request(height).build();
+        let o = gtk::Overlay::builder().child(&size).overflow(gtk::Overflow::Hidden).build();
+        o.add_overlay(&slot.picture);
+        o
+    }
+
+    fn tile(self: &Rc<Self>, t: &Tile, height: i32) -> gtk::Button {
+        let o = self.picture(Some(&t.key), t.width, height);
+        let badge = |w: &gtk::Widget, h, v| {
+            w.set_halign(h);
+            w.set_valign(v);
+            w.set_can_target(false);
+            o.add_overlay(w);
+        };
+        if t.stack > 1 {
+            let b = gtk::Box::builder().spacing(4).css_classes(["badge"]).build();
+            b.append(&gtk::Image::from_icon_name("yaad-stack-symbolic"));
+            b.append(&gtk::Label::new(Some(&t.stack.to_string())));
+            badge(b.upcast_ref(), gtk::Align::End, gtk::Align::Start);
+        }
+        if t.favourite {
+            let i = gtk::Image::builder().icon_name("yaad-heart-full-symbolic").css_classes(["loved"]).build();
+            badge(i.upcast_ref(), gtk::Align::End, gtk::Align::End);
+        }
+        if !t.why.is_empty() {
+            let l = gtk::Label::builder().label(&t.why).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["badge"]).build();
+            badge(l.upcast_ref(), gtk::Align::Start, gtk::Align::End);
+        }
+        let ring = gtk::Box::builder().css_classes(["ring"]).build();
+        badge(ring.upcast_ref(), gtk::Align::Fill, gtk::Align::Fill);
+        let check = gtk::Image::builder().css_classes(["tick"]).build();
+        badge(check.upcast_ref(), gtk::Align::Start, gtk::Align::Start);
+
+        let button = gtk::Button::builder().child(&o).css_classes(["tile"]).build();
+        button.update_property(&[gtk::accessible::Property::Label(&t.says)]);
+        let (me, id) = (self.clone(), t.id);
+        button.connect_clicked(move |_| (me.did)(Did::Photo(id)));
+        let s = Shown { button: button.clone(), check };
+        self.mark(t.id, &s);
+        self.shown.borrow_mut().insert(t.id, s);
+        button
+    }
+
+    fn cover(self: &Rc<Self>, c: &Cover, width: i32, height: i32) -> gtk::Button {
+        let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).width_request(width).build();
+        let o = self.picture(c.key.as_ref(), width, height);
+        o.add_css_class("cover");
+        o.set_margin_bottom(8);
+        b.append(&o);
+        for (text, class) in [(&c.title, "name"), (&c.sub, "sub")] {
+            let l = words(text, class);
+            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            l.set_max_width_chars(1);
+            l.set_hexpand(true);
+            b.append(&l);
+        }
+        // Labels ask for all the width there is: not wider than the cover.
+        let button = gtk::Button::builder().child(&b).hexpand(false).halign(gtk::Align::Start).css_classes(["tile", "album"]).build();
+        let (me, goal) = (self.clone(), c.goal.clone());
+        button.connect_clicked(move |_| (me.did)(Did::Cover(goal.clone())));
+        button
+    }
+}
+
+/// A line of text on the left, in one of the styles of style.css.
+pub fn words(text: &str, class: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .css_classes([class])
+        .build()
+}

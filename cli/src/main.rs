@@ -1,0 +1,81 @@
+//! Each brick on its own, from the terminal: no window, no library.
+
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+const HELP: &str = "Yaad's bricks, one at a time.
+
+  yaad-brick scan FOLDER            the photos in it: date, size, camera, file
+  yaad-brick thumb PHOTO SIZE TO    a small upright JPEG copy
+  yaad-brick look PHOTO             its colours and sharpness, without a model
+  yaad-brick query WORDS…           how a search is understood
+  yaad-brick model check FOLDER     is this a model Yaad can use? (runs nothing)
+  yaad-brick model try FOLDER PHOTO what the model says about a photo
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &[&str]) -> Result<(), String> {
+    match args {
+        ["scan", folder] => {
+            let (found, trouble) = yaad_scan::walk(Path::new(folder));
+            for path in found {
+                match yaad_scan::read(&path) {
+                    Ok(f) => println!("{}\t{}×{}\t{}\t{}", f.taken, f.width, f.height, f.camera, path.display()),
+                    Err(e) => eprintln!("{}: {e}", path.display()),
+                }
+            }
+            trouble.map_or(Ok(()), Err)?;
+        }
+        ["thumb", photo, size, to] => {
+            let size = size.parse().ok().filter(|s| *s > 0).ok_or("SIZE is a number of pixels.")?;
+            yaad_thumb::save(&yaad_thumb::make(Path::new(photo), size)?, Path::new(to))?;
+        }
+        ["look", photo] => {
+            let side = yaad_tidy::SIDE as u32;
+            let img = yaad_thumb::make(Path::new(photo), 512)?;
+            let l = yaad_tidy::look(&yaad_thumb::sample(&img, side, side)).ok_or("can't look")?;
+            println!("colours\t{}\nsharpness\t{:.0}\nhash\t{:016x}", l.colours.join(", "), l.sharpness, l.hash);
+        }
+        ["query", words @ ..] if !words.is_empty() => {
+            for c in yaad_query::read(&words.join(" "), &Default::default()) {
+                println!("{}\t{}", c.kind.name(), c.value);
+            }
+        }
+        ["model", "check", folder] => {
+            let p = pack(folder)?;
+            println!("{} ({})\ndoes\t{:?}\nprogram\t{}", p.name, p.id, p.does, p.is_program());
+        }
+        ["model", "try", folder, photo] => {
+            let mut s = yaad_models::Session::open(&pack(folder)?)?;
+            // The model gets what the app would give it.
+            let small = std::env::temp_dir().join(format!("yaad-brick-{}.jpg", std::process::id()));
+            yaad_thumb::save(&yaad_thumb::make(Path::new(photo), 1600)?, &small)?;
+            let said = s.look(&small, Duration::from_secs(300), &AtomicBool::new(false));
+            let _ = std::fs::remove_file(&small);
+            let a = said?;
+            println!("tags\t{}\ncaption\t{}\ntext\t{}", a.tags.join(", "), a.caption, a.text);
+        }
+        _ => {
+            print!("{HELP}");
+        }
+    }
+    Ok(())
+}
+
+fn pack(folder: &str) -> Result<yaad_models::Pack, String> {
+    let dir = Path::new(folder).canonicalize().map_err(|e| e.to_string())?;
+    yaad_models::Pack::read(&dir)
+}

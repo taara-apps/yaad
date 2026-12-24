@@ -1,0 +1,24 @@
+[package]
+name = "yaad-models"
+description = "Runs the models people add themselves"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["onnx"]
+# Run .onnx files inside Yaad. Without it, only program packs work.
+onnx = ["dep:tract-onnx", "dep:image"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+# Plain HTTP to this computer only.
+ureq = { version = "3", default-features = false, features = ["json"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
+tract-onnx = { version = "0.23", optional = true }
+
+[dev-dependencies]
+tempfile = "3"

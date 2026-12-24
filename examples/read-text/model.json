@@ -1,0 +1,7 @@
+{
+  "protocol": 1,
+  "name": "Read Text",
+  "about": "Reads receipts, notes and signs with Tesseract.",
+  "does": ["text"],
+  "run": "run"
+}

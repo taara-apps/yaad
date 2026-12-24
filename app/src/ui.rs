@@ -1,0 +1,1758 @@
+//! The window: the ways around, the bar on top, and what each page shows.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+use yaad_library::Library;
+
+use crate::grid::{Cover, Did, Goal, Grid, Line, Tile, words};
+use crate::rows;
+use crate::settings::Settings;
+use crate::state::{Group, Item, MONTHS, Page, State, photos};
+use crate::thumbs::Thumbs;
+use crate::viewer::Viewer;
+use crate::work::{Event, Work};
+use crate::wrap::Wrap;
+
+/// How much room there is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Room {
+    Wide,
+    Tablet,
+    Phone,
+}
+
+/// Hears what the models are doing.
+type Listener = Box<dyn Fn(&str)>;
+/// A name, an icon, where it leads and how many photos are there.
+type Place = (String, &'static str, Page, usize);
+
+pub struct Ui {
+    pub window: adw::ApplicationWindow,
+    toasts: adw::ToastOverlay,
+    split: adw::OverlaySplitView,
+    nav: gtk::Box,
+    rail: gtk::Box,
+    orbit: gtk::Box,
+    header: adw::HeaderBar,
+    starts: gtk::Box,
+    ends: gtk::Box,
+    middle: gtk::Stack,
+    groups: gtk::Box,
+    title: gtk::Label,
+    sub: gtk::Label,
+    big: gtk::Label,
+    find: gtk::Box,
+    entry: gtk::Entry,
+    chips: gtk::Box,
+    pages: gtk::Stack,
+    /// The way through the folders, or what can be made on Albums.
+    above: gtk::Box,
+    note: gtk::Box,
+    others: gtk::Box,
+    grid: Rc<Grid>,
+    months: gtk::Box,
+    actions: gtk::Box,
+    pub thumbs: Rc<Thumbs>,
+    pub viewer: Rc<Viewer>,
+
+    pub lib: RefCell<Library>,
+    pub state: RefCell<State>,
+    pub settings: RefCell<Settings>,
+    pub work: Work,
+    page: RefCell<Page>,
+    /// Pages to go back to.
+    trail: RefCell<Vec<Page>>,
+    group: Cell<Group>,
+    picked: RefCell<Option<BTreeSet<i64>>>,
+    room: Cell<Room>,
+    width: Cell<i32>,
+    scanning: Cell<bool>,
+    trouble: RefCell<String>,
+    /// What the models are doing, for Preferences.
+    pub learning: RefCell<String>,
+    pub learned: RefCell<Vec<Listener>>,
+    redraw: Cell<bool>,
+    /// Search for these words as they are.
+    exact: Cell<bool>,
+    /// The page is new: start at its top.
+    fresh: Cell<bool>,
+    /// The album groups that are open in the sidebar.
+    open: RefCell<BTreeSet<String>>,
+}
+
+pub fn models_dir() -> PathBuf {
+    glib::user_data_dir().join("yaad/models")
+}
+
+impl Ui {
+    pub fn new(app: &adw::Application) -> Result<Rc<Ui>, String> {
+        let data = glib::user_data_dir().join("yaad");
+        std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+        let db = data.join("library.db");
+        let lib = Library::open(&db).map_err(|e| e.to_string())?;
+        let settings = Settings::load();
+        crate::look::style(&settings.style);
+        let cache = glib::user_cache_dir().join("yaad");
+        let thumbs = Thumbs::new(cache.join("thumbs"));
+        let (tell, told) = async_channel::unbounded();
+        let work = Work::start(db, cache, tell);
+
+        let vertical = gtk::Orientation::Vertical;
+        let icon = |name: &str, tip: &str, action: &str| {
+            gtk::Button::builder().icon_name(name).tooltip_text(tip).action_name(action).css_classes(["flat", "image-button"]).build()
+        };
+        let label = |class: &str| gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::End).css_classes([class]).build();
+
+        // The bar on top.
+        let (starts, ends) = (gtk::Box::builder().spacing(4).build(), gtk::Box::builder().spacing(4).build());
+        starts.append(&icon("yaad-back-symbolic", "Back", "win.back"));
+        starts.append(&icon("yaad-sidebar-symbolic", "Sidebar (F9)", "win.sidebar"));
+        let cancel = gtk::Button::builder().label("Cancel").action_name("win.select").build();
+        starts.append(&cancel);
+        let all = gtk::Button::builder().label("Select All").action_name("win.select-all").build();
+        ends.append(&all);
+        ends.append(&icon("yaad-select-symbolic", "Select (Ctrl+S)", "win.select"));
+        let size = gtk::Scale::with_range(gtk::Orientation::Horizontal, 110.0, 300.0, 1.0);
+        size.set_value(settings.row);
+        size.set_width_request(224);
+        let size_box = gtk::Box::new(vertical, 12);
+        size_box.append(&words("Photo Size", "name"));
+        size_box.append(&size);
+        size_box.append(&words("Sort By", "name"));
+        let sorts = gtk::Box::builder().css_classes(["segments"]).homogeneous(true).build();
+        let taken = gtk::ToggleButton::builder().label("Date Taken").active(!settings.by_added).build();
+        let added = gtk::ToggleButton::builder().label("Date Added").active(settings.by_added).group(&taken).build();
+        sorts.append(&taken);
+        sorts.append(&added);
+        size_box.append(&sorts);
+        let sizing = gtk::MenuButton::builder()
+            .icon_name("yaad-size-symbolic")
+            .tooltip_text("View Options")
+            .css_classes(["flat"])
+            .popover(&gtk::Popover::builder().child(&size_box).has_arrow(false).css_classes(["size"]).build())
+            .build();
+        ends.append(&sizing);
+        ends.append(&icon("system-search-symbolic", "Search (Ctrl+F)", "win.search"));
+        let menu = gio::Menu::new();
+        let main = gio::Menu::new();
+        main.append(Some("New Album…"), Some("win.new-album"));
+        main.append(Some("Preferences"), Some("win.preferences"));
+        main.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
+        main.append(Some("About Yaad"), Some("win.about"));
+        menu.append_section(None, &main);
+        ends.append(
+            &gtk::MenuButton::builder()
+                .icon_name("open-menu-symbolic")
+                .tooltip_text("Main Menu")
+                .css_classes(["flat"])
+                .primary(true)
+                .popover(&gtk::PopoverMenu::builder().menu_model(&menu).has_arrow(false).build())
+                .build(),
+        );
+        let groups = gtk::Box::builder().css_classes(["segments"]).valign(gtk::Align::Center).build();
+        let (title, sub) = (label("name"), label("title-sub"));
+        let titles = gtk::Box::builder().orientation(vertical).valign(gtk::Align::Center).build();
+        titles.append(&title);
+        titles.append(&sub);
+        let middle = gtk::Stack::builder().hhomogeneous(false).build();
+        middle.add_named(&groups, Some("groups"));
+        middle.add_named(&titles, Some("title"));
+        let header = adw::HeaderBar::builder().title_widget(&middle).build();
+        header.pack_start(&starts);
+        header.pack_end(&ends);
+
+        // The page under it.
+        let big = words("", "big");
+        big.set_margin_start(16);
+        big.set_margin_bottom(8);
+        let entry = gtk::Entry::builder()
+            .placeholder_text("Search people, places, things or text")
+            .primary_icon_name("system-search-symbolic")
+            .css_classes(["search"])
+            .hexpand(true)
+            .build();
+        let find = gtk::Box::builder().orientation(vertical).spacing(16).margin_top(16).margin_bottom(16).build();
+        find.append(&adw::Clamp::builder().maximum_size(480).margin_start(16).margin_end(16).child(&entry).build());
+        let chips = gtk::Box::builder().orientation(vertical).build();
+        find.append(&chips);
+
+        let slot: Rc<RefCell<std::rc::Weak<Ui>>> = Rc::new(RefCell::new(std::rc::Weak::new()));
+        let told_ui = slot.clone();
+        let grid = Grid::new(thumbs.clone(), move |d| {
+            if let Some(ui) = told_ui.borrow().upgrade() {
+                ui.did(d);
+            }
+        });
+        // It has no size of its own; it only knows how wide the page is.
+        let ruler = gtk::DrawingArea::builder().can_target(false).build();
+        let over = gtk::Overlay::builder().child(&grid.scroll).build();
+        over.add_overlay(&ruler);
+        let months = gtk::Box::builder()
+            .orientation(vertical)
+            .halign(gtk::Align::End)
+            .margin_top(16)
+            .margin_bottom(16)
+            .margin_end(4)
+            .css_classes(["months"])
+            .build();
+        over.add_overlay(&months);
+        let scroller = |child: &gtk::Box| {
+            gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(child).build()
+        };
+        let note = gtk::Box::builder().orientation(vertical).build();
+        let others = gtk::Box::builder().orientation(vertical).build();
+        let pages = gtk::Stack::builder().vexpand(true).build();
+        pages.add_named(&over, Some("grid"));
+        pages.add_named(&scroller(&note), Some("note"));
+        pages.add_named(&scroller(&others), Some("library"));
+        let actions = gtk::Box::builder().spacing(8).valign(gtk::Align::End).css_classes(["actions"]).build();
+        let with_actions = gtk::Overlay::builder().child(&pages).build();
+        with_actions.add_overlay(&actions);
+
+        let body = gtk::Box::builder().orientation(vertical).hexpand(true).build();
+        body.append(&header);
+        body.append(&big);
+        body.append(&find);
+        let above = gtk::Box::builder().orientation(vertical).build();
+        body.append(&above);
+        body.append(&with_actions);
+
+        // The ways around: a sidebar, a rail or a bar at the bottom.
+        let nav = gtk::Box::builder().orientation(vertical).margin_bottom(16).build();
+        let side = gtk::Box::builder().orientation(vertical).css_classes(["side"]).build();
+        let side_bar = adw::HeaderBar::builder()
+            .title_widget(&gtk::Box::builder().build())
+            .show_end_title_buttons(false)
+            .build();
+        let name = words("Yaad", "app-name");
+        name.set_margin_start(12);
+        side_bar.pack_start(&name);
+        let alpha = words("Alpha", "alpha");
+        alpha.set_wrap(false);
+        alpha.set_valign(gtk::Align::Center);
+        alpha.set_tooltip_text(Some("An early version: parts are missing, and there are bugs"));
+        side_bar.pack_start(&alpha);
+        side.append(&side_bar);
+        let nav_scroll = scroller(&nav);
+        nav_scroll.set_vexpand(true);
+        side.append(&nav_scroll);
+        let rail = gtk::Box::builder().orientation(vertical).spacing(8).width_request(80).css_classes(["rail"]).build();
+        let row = gtk::Box::builder().build();
+        row.append(&rail);
+        row.append(&body);
+        let split = adw::OverlaySplitView::builder()
+            .sidebar(&side)
+            .content(&row)
+            .min_sidebar_width(280.0)
+            .max_sidebar_width(280.0)
+            .show_sidebar(settings.sidebar)
+            .build();
+        let orbit = gtk::Box::builder().homogeneous(true).valign(gtk::Align::End).css_classes(["orbit"]).build();
+        let viewer = Viewer::new(thumbs.clone());
+        let layers = gtk::Overlay::builder().child(&split).build();
+        layers.add_overlay(&orbit);
+        layers.add_overlay(&viewer.root);
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&layers));
+        let window = adw::ApplicationWindow::builder()
+            .application(app)
+            .title("Yaad")
+            .icon_name(crate::APP_ID)
+            .default_width(1280)
+            .default_height(860)
+            .width_request(360)
+            .height_request(480)
+            .content(&toasts)
+            .build();
+
+        let ui = Rc::new(Ui {
+            window, toasts, split, nav, rail, orbit, header, starts, ends, middle, groups, title, sub, big,
+            find, entry, chips, pages, above, note, others, grid, months, actions, thumbs, viewer,
+            lib: lib.into(),
+            state: RefCell::default(),
+            settings: settings.into(),
+            work,
+            page: Page::Photos.into(),
+            trail: RefCell::default(),
+            group: Group::All.into(),
+            picked: RefCell::default(),
+            room: Room::Wide.into(),
+            width: 0.into(),
+            scanning: false.into(),
+            trouble: RefCell::default(),
+            learning: RefCell::default(),
+            learned: RefCell::default(),
+            redraw: false.into(),
+            exact: false.into(),
+            fresh: false.into(),
+            open: RefCell::default(),
+        });
+        slot.replace(Rc::downgrade(&ui));
+        ui.viewer.attach(&ui);
+        ui.actions();
+        ui.group_buttons();
+        ui.rooms();
+
+        let me = ui.clone();
+        ruler.connect_resize(move |_, w, _| {
+            if me.width.replace(w) != w {
+                me.later();
+            }
+        });
+        let me = ui.clone();
+        size.connect_value_changed(move |s| {
+            me.settings.borrow_mut().row = s.value();
+            me.later();
+        });
+        let me = ui.clone();
+        added.connect_toggled(move |b| {
+            me.settings.borrow_mut().by_added = b.is_active();
+            me.set_group(Group::All);
+        });
+        let me = ui.clone();
+        sizing.connect_active_notify(move |b| {
+            if !b.is_active() {
+                me.settings.borrow().save();
+            }
+        });
+        let me = ui.clone();
+        ui.entry.connect_changed(move |e| {
+            let any = !e.text().is_empty();
+            e.set_secondary_icon_name(any.then_some("edit-clear-symbolic"));
+            e.set_secondary_icon_tooltip_text(any.then_some("Clear"));
+            me.exact.set(false);
+            me.fresh.set(true);
+            me.later();
+        });
+        ui.entry.connect_icon_release(|e, which| {
+            if which == gtk::EntryIconPosition::Secondary {
+                e.set_text("");
+            }
+        });
+        let me = ui.clone();
+        ui.entry.connect_activate(move |_| me.remember_search());
+        let me = ui.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(e) = told.recv().await {
+                me.heard(e);
+            }
+        });
+
+        ui.reload();
+        ui.send_folder();
+        ui.send_models();
+        ui.empty_trash();
+        Ok(ui)
+    }
+
+    // -------------------------------------------------------- what's new
+
+    pub fn send_folder(&self) {
+        let s = self.settings.borrow();
+        self.trouble.borrow_mut().clear();
+        self.work.folder(&s.folder, s.watch);
+    }
+
+    /// Tell the background which models are on.
+    pub fn send_models(&self) {
+        let s = self.settings.borrow();
+        let on = crate::dialogs::models(&s).into_iter().filter(|m| s.jobs.values().any(|j| *j == m.id)).collect();
+        self.work.models(on, s.plugged);
+    }
+
+    fn heard(self: &Rc<Self>, e: Event) {
+        match e {
+            Event::Changed => self.reload(),
+            Event::Scanning(on) => {
+                self.scanning.set(on);
+                self.later();
+            }
+            Event::Folder(e) => {
+                eprintln!("yaad: {e}");
+                self.trouble.replace(e);
+                self.later();
+            }
+            Event::Learning { model, left } => {
+                self.learns(if left > 0 { format!("{model}: {} to go", photos(left)) } else { String::new() });
+            }
+            Event::Trouble { model, error } => {
+                self.say(&format!("{model} stopped: {error}"), None::<fn(&Rc<Ui>)>);
+            }
+        }
+    }
+
+    fn learns(&self, now: String) {
+        for f in self.learned.borrow().iter() {
+            f(&now);
+        }
+        self.learning.replace(now);
+    }
+
+    /// Read the library again and show it.
+    pub fn reload(self: &Rc<Self>) {
+        let read = {
+            let lib = self.lib.borrow();
+            lib.photos().and_then(|p| Ok((p, lib.albums()?, lib.groups()?)))
+        };
+        match read {
+            Ok((p, a, g)) => {
+                self.state.replace(State::new(p, a, g, &self.settings.borrow()));
+                self.viewer.refresh();
+                self.later();
+            }
+            Err(e) => self.say(&format!("The library can't be read: {e}"), None::<fn(&Rc<Ui>)>),
+        }
+    }
+
+    /// Change the library, then show it. False when it didn't work.
+    pub fn change(self: &Rc<Self>, f: impl FnOnce(&mut Library) -> Result<(), yaad_library::Error>) -> bool {
+        let done = f(&mut self.lib.borrow_mut());
+        if let Err(e) = &done {
+            self.say(&format!("That couldn't be saved: {e}"), None::<fn(&Rc<Ui>)>);
+        }
+        self.reload();
+        done.is_ok()
+    }
+
+    /// A short message, with a way back if there is one.
+    pub fn say(self: &Rc<Self>, text: &str, undo: Option<impl Fn(&Rc<Ui>) + 'static>) {
+        let toast = adw::Toast::builder().title(glib::markup_escape_text(text)).timeout(5).build();
+        if let Some(undo) = undo {
+            toast.set_button_label(Some("Undo"));
+            let me = self.clone();
+            toast.connect_button_clicked(move |_| undo(&me));
+        }
+        self.toasts.add_toast(toast);
+    }
+
+    // -------------------------------------------------------- doing things
+
+    pub fn trash(self: &Rc<Self>, ids: Vec<i64>) {
+        if ids.is_empty() {
+            return;
+        }
+        let now = glib::DateTime::now_utc().map_or(0, |t| t.to_unix());
+        if self.change(|l| l.set_trashed(&ids, Some(now))) {
+            self.say(
+                &format!("{} moved to Trash", photos(ids.len())),
+                Some(move |ui: &Rc<Ui>| {
+                    ui.change(|l| l.set_trashed(&ids, None));
+                }),
+            );
+        }
+    }
+
+    pub fn favourite(self: &Rc<Self>, id: i64) {
+        let on = self.state.borrow().get(id).is_some_and(|i| i.photo.favourite);
+        self.change(|l| l.set_favourite(&[id], !on));
+    }
+
+    pub fn copy(self: &Rc<Self>, text: &str) {
+        self.window.clipboard().set_text(text);
+        self.say("Text copied", None::<fn(&Rc<Ui>)>);
+    }
+
+    /// Photos that were in Trash for 30 days go to the computer's own Trash,
+    /// where they can still be found.
+    fn empty_trash(self: &Rc<Self>) {
+        let old = glib::DateTime::now_utc().map_or(0, |t| t.to_unix()) - 30 * 24 * 3600;
+        let due: Vec<(i64, String)> = self
+            .state
+            .borrow()
+            .items
+            .iter()
+            .filter(|i| i.photo.trashed.is_some_and(|t| t < old))
+            .map(|i| (i.id(), i.photo.file.path.clone()))
+            .collect();
+        for (id, path) in due {
+            let me = self.clone();
+            let file = gio::File::for_path(&path);
+            file.trash_async(glib::Priority::LOW, gio::Cancellable::NONE, move |done| {
+                if done.is_ok() {
+                    me.change(|l| {
+                        l.set_trashed(&[id], None)?;
+                        l.gone(&[path])
+                    });
+                }
+            });
+        }
+    }
+
+    fn did(self: &Rc<Self>, d: Did) {
+        match d {
+            Did::Photo(id) => {
+                if let Some(p) = self.picked.borrow_mut().as_mut() {
+                    if !p.remove(&id) {
+                        p.insert(id);
+                    }
+                } else if *self.page.borrow() == Page::Trash {
+                    self.change(|l| l.set_trashed(&[id], None));
+                    return self.say("Photo restored", None::<fn(&Rc<Ui>)>);
+                } else {
+                    self.remember_search();
+                    let list = self.shown().iter().map(|i| i.id()).collect();
+                    return self.viewer.open(id, list);
+                }
+                self.show_picked();
+            }
+            Did::Cover(Goal::Photo(id)) => {
+                let list = self.with_text().iter().map(|i| i.id()).collect();
+                self.viewer.open(id, list);
+            }
+            Did::Cover(Goal::Thing(t)) => self.go(Page::Thing(t)),
+            Did::Cover(Goal::Album(a)) => self.go(Page::Album(a)),
+            Did::Cover(Goal::Folder(f)) => {
+                let Page::Folder(mut at) = self.page.borrow().clone() else { return };
+                at.push(f);
+                self.go(Page::Folder(at));
+            }
+            Did::Cover(Goal::Year(_)) => self.set_group(Group::Months),
+            Did::Cover(Goal::Month(y, m)) => {
+                self.set_group(Group::All);
+                let me = self.clone();
+                // After the photos are back in the list.
+                glib::idle_add_local_once(move || me.grid.jump((y, m)));
+            }
+            Did::EditAlbum(id) => crate::dialogs::album(self, Some(id), Vec::new()),
+        }
+    }
+
+    pub fn remove_album(self: &Rc<Self>, id: i64) {
+        let Some(album) = self.state.borrow().album(id).cloned() else { return };
+        self.back();
+        if self.change(|l| l.remove_album(id)) {
+            self.say(
+                "Album deleted. The photos stay.",
+                Some(move |ui: &Rc<Ui>| {
+                    ui.change(|l| {
+                        let id = l.add_album(&album.name, album.query.as_deref())?;
+                        l.edit_album(id, &album.name, &album.group)?;
+                        l.album_put(id, &album.photos.iter().copied().collect::<Vec<_>>(), true)
+                    });
+                }),
+            );
+        }
+    }
+
+    /// Put photos in an album, or take them out.
+    pub fn to_album(self: &Rc<Self>, album: i64, ids: Vec<i64>, inside: bool) {
+        let (name, ids) = {
+            let state = self.state.borrow();
+            let Some(a) = state.album(album) else { return };
+            let ids: Vec<i64> = ids.into_iter().filter(|i| a.photos.contains(i) != inside).collect();
+            (a.name.clone(), ids)
+        };
+        self.select(false);
+        if self.change(|l| l.album_put(album, &ids, inside)) {
+            let how = if inside { "added to" } else { "removed from" };
+            self.say(
+                &format!("{} {how} {name}", photos(ids.len())),
+                Some(move |ui: &Rc<Ui>| {
+                    ui.change(|l| l.album_put(album, &ids, !inside));
+                }),
+            );
+        }
+    }
+
+    // -------------------------------------------------------- moving around
+
+    pub fn go(self: &Rc<Self>, page: Page) {
+        self.viewer.close();
+        self.select(false);
+        let old = self.page.replace(page.clone());
+        if old == page {
+            return;
+        }
+        let mut trail = self.trail.borrow_mut();
+        match &page {
+            Page::Thing(_) => trail.push(old),
+            Page::Folder(at) if !at.is_empty() => {
+                trail.clear();
+                if self.room.get() == Room::Phone {
+                    trail.push(Page::Library);
+                }
+                trail.extend((0..at.len()).map(|n| Page::Folder(at[..n].to_vec())));
+            }
+            Page::Album(_) if old == Page::Albums => trail.push(old),
+            // On a phone, these are inside Library.
+            _ if self.room.get() == Room::Phone && !root(&page) => {
+                trail.clear();
+                trail.push(Page::Library);
+            }
+            _ => trail.clear(),
+        }
+        drop(trail);
+        if self.split.is_collapsed() {
+            self.split.set_show_sidebar(false);
+        }
+        self.fresh.set(true);
+        if page == Page::Search {
+            self.entry.set_text("");
+        }
+        self.draw();
+        if page == Page::Search {
+            self.entry.grab_focus();
+        }
+    }
+
+    pub fn search(self: &Rc<Self>, text: &str) {
+        self.go(Page::Search);
+        self.entry.set_text(text);
+        self.entry.set_position(-1);
+    }
+
+    fn back(self: &Rc<Self>) {
+        let to = self.trail.borrow_mut().pop().unwrap_or(Page::Photos);
+        self.select(false);
+        self.page.replace(to);
+        self.fresh.set(true);
+        self.draw();
+    }
+
+    fn set_group(self: &Rc<Self>, g: Group) {
+        self.group.set(g);
+        self.fresh.set(true);
+        self.draw();
+    }
+
+    fn remember_search(&self) {
+        let text = self.entry.text().trim().to_owned();
+        if *self.page.borrow() == Page::Search && !text.is_empty() {
+            let mut s = self.settings.borrow_mut();
+            s.recent.retain(|r| !r.eq_ignore_ascii_case(&text));
+            s.recent.insert(0, text);
+            s.recent.truncate(6);
+            s.save();
+        }
+    }
+
+    fn select(self: &Rc<Self>, on: bool) {
+        if self.picked.borrow().is_some() != on {
+            self.picked.replace(on.then(BTreeSet::new));
+            self.show_picked();
+            self.bar();
+        }
+    }
+
+    fn picks(&self) -> Vec<i64> {
+        self.picked.borrow().iter().flatten().copied().collect()
+    }
+
+    fn show_picked(&self) {
+        let picked = self.picked.borrow().clone();
+        self.actions.set_visible(picked.is_some());
+        if let Some(p) = &picked {
+            self.title.set_text(&format!("{} Selected", p.len()));
+            let mut child = self.actions.first_child();
+            while let Some(c) = child {
+                c.set_sensitive(!p.is_empty());
+                child = c.next_sibling();
+            }
+        }
+        self.grid.pick(picked);
+    }
+
+    fn actions(self: &Rc<Self>) {
+        let act = |name: &str, keys: &[&str], f: fn(&Rc<Ui>)| {
+            let a = gio::SimpleAction::new(name, None);
+            let me = self.clone();
+            let quit = name == "quit";
+            a.connect_activate(move |_, _| {
+                // Not behind the back of an open dialog.
+                if quit || me.window.visible_dialog().is_none() {
+                    f(&me);
+                }
+            });
+            self.window.add_action(&a);
+            if let Some(app) = self.window.application() {
+                app.set_accels_for_action(&format!("win.{name}"), keys);
+            }
+        };
+        act("search", &["<Ctrl>f"], |ui| {
+            let to = if *ui.page.borrow() == Page::Search { Page::Photos } else { Page::Search };
+            ui.go(to);
+        });
+        act("back", &["<Alt>Left"], |ui| {
+            if !ui.trail.borrow().is_empty() {
+                ui.back();
+            }
+        });
+        act("sidebar", &["F9"], |ui| {
+            let on = !ui.split.shows_sidebar();
+            ui.split.set_show_sidebar(on);
+            if !ui.split.is_collapsed() {
+                ui.settings.borrow_mut().sidebar = on;
+                ui.settings.borrow().save();
+            }
+        });
+        act("select", &["<Ctrl>s"], |ui| {
+            let on = ui.picked.borrow().is_none();
+            if on && !ui.can_select() {
+                ui.go(Page::Photos);
+                ui.set_group(Group::All);
+            }
+            ui.select(on && ui.can_select());
+        });
+        act("select-all", &["<Ctrl>a"], |ui| {
+            if ui.picked.borrow().is_some() {
+                let all = ui.shown().iter().map(|i| i.id()).collect();
+                ui.picked.replace(Some(all));
+                ui.show_picked();
+            }
+        });
+        act("new-album", &["<Ctrl>n"], |ui| crate::dialogs::album(ui, None, Vec::new()));
+        act("zoom-in", &["<Ctrl>plus", "<Ctrl>equal", "<Ctrl>KP_Add"], |ui| ui.viewer.zoom_by(0.5));
+        act("zoom-out", &["<Ctrl>minus", "<Ctrl>KP_Subtract"], |ui| ui.viewer.zoom_by(-0.5));
+        act("preferences", &["<Ctrl>comma"], crate::dialogs::preferences);
+        act("shortcuts", &["<Ctrl>question"], crate::dialogs::shortcuts);
+        act("about", &[], crate::dialogs::about);
+        act("quit", &["<Ctrl>q"], |ui| ui.window.close());
+
+        let keys = gtk::EventControllerKey::new();
+        let me = self.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            use gtk::gdk::Key;
+            let picking = me.picked.borrow().is_some();
+            match key {
+                Key::Escape if picking => me.select(false),
+                Key::Delete if picking => {
+                    let ids = me.picks();
+                    me.select(false);
+                    me.trash(ids);
+                }
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        self.window.add_controller(keys);
+    }
+
+    fn rooms(self: &Rc<Self>) {
+        for (room, max) in [(Room::Tablet, 900.0), (Room::Phone, 599.0)] {
+            let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+                adw::BreakpointConditionLengthType::MaxWidth,
+                max,
+                adw::LengthUnit::Px,
+            ));
+            let me = self.clone();
+            bp.connect_apply(move |_| me.set_room(room));
+            let me = self.clone();
+            bp.connect_unapply(move |_| me.set_room(Room::Wide));
+            self.window.add_breakpoint(bp);
+        }
+        self.set_room(Room::Wide);
+    }
+
+    fn set_room(self: &Rc<Self>, room: Room) {
+        self.room.set(room);
+        let wide = room == Room::Wide;
+        self.split.set_collapsed(!wide);
+        self.split.set_show_sidebar(wide && self.settings.borrow().sidebar);
+        self.rail.set_visible(room == Room::Tablet);
+        self.orbit.set_visible(room == Room::Phone);
+        for (class, on) in [("phone", room == Room::Phone), ("above-bar", room == Room::Phone)] {
+            if on {
+                self.window.add_css_class(class);
+            } else {
+                self.window.remove_css_class(class);
+            }
+        }
+        self.viewer.set_phone(room == Room::Phone);
+        // There is no room for more, and phones have no use for it.
+        self.header.set_decoration_layout((room == Room::Phone).then_some(":close"));
+        if !(room == Room::Phone) && *self.page.borrow() == Page::Library {
+            self.page.replace(Page::Photos);
+        }
+        self.later();
+    }
+
+    // -------------------------------------------------------- drawing
+
+    /// Draw soon, and once, however many reasons there are.
+    pub fn later(self: &Rc<Self>) {
+        if !self.redraw.replace(true) {
+            let me = self.clone();
+            glib::idle_add_local_once(move || {
+                if me.redraw.get() {
+                    me.draw();
+                }
+            });
+        }
+    }
+
+    fn can_select(&self) -> bool {
+        let page = self.page.borrow();
+        let grid = match *page {
+            Page::Photos => self.group.get() == Group::All,
+            Page::Search | Page::Favourites | Page::Album(_) | Page::Thing(_) | Page::Folder(_) => true,
+            _ => false,
+        };
+        grid && !self.shown().is_empty()
+    }
+
+    /// The photos on this page.
+    fn shown(&self) -> Vec<Rc<Item>> {
+        let page = self.page.borrow();
+        let search = if *page == Page::Search { self.asked() } else { String::new() };
+        let mut all = self.state.borrow().on(&page, &search);
+        if *page == Page::Photos && self.settings.borrow().by_added {
+            all.sort_by_key(|i| std::cmp::Reverse(i.photo.added));
+        }
+        all
+    }
+
+    /// The search, with its slips put right.
+    fn asked(&self) -> String {
+        let text = self.entry.text();
+        if self.exact.get() || !self.settings.borrow().fuzzy {
+            return text.into();
+        }
+        let state = self.state.borrow();
+        yaad_query::mend(&text, &state.names, &state.words)
+    }
+
+    fn with_text(&self) -> Vec<Rc<Item>> {
+        self.state.borrow().live().filter(|i| !i.text.is_empty()).cloned().collect()
+    }
+
+    fn draw(self: &Rc<Self>) {
+        self.redraw.set(false);
+        // An album can go away under the page that shows it.
+        let gone = matches!(*self.page.borrow(), Page::Album(a) if self.state.borrow().album(a).is_none());
+        if gone {
+            self.page.replace(Page::Photos);
+            self.trail.borrow_mut().clear();
+        }
+        self.navigation();
+        self.bar();
+        self.finder();
+        self.above();
+        self.content();
+        self.show_picked();
+    }
+
+    /// The bar on top.
+    fn bar(&self) {
+        let page = self.page.borrow().clone();
+        let picking = self.picked.borrow().is_some();
+        let phone = self.room.get() == Room::Phone;
+        let (title, sub) = self.titles(&page);
+        let groups = page == Page::Photos && !picking;
+        self.middle.set_visible_child_name(if groups { "groups" } else { "title" });
+        self.middle.set_visible(picking || groups || !phone);
+        self.title.set_text(&title);
+        self.sub.set_text(&sub);
+        self.sub.set_visible(!picking && !sub.is_empty());
+        self.big.set_text(&title);
+        self.big.set_visible(phone && !picking && !matches!(page, Page::Album(_) | Page::Thing(_)));
+        self.window.set_title(Some(&format!("{title} – Yaad")));
+        let kids = |b: &gtk::Box| {
+            let mut all = Vec::new();
+            let mut child = b.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                all.push(c);
+            }
+            all
+        };
+        let deep = !self.trail.borrow().is_empty();
+        let starts = kids(&self.starts);
+        starts[0].set_visible(deep && !picking);
+        starts[1].set_visible(!deep && !picking && self.room.get() == Room::Wide);
+        starts[2].set_visible(picking);
+        let ends = kids(&self.ends);
+        ends[0].set_visible(picking);
+        ends[1].set_visible(!picking && self.can_select());
+        ends[2].set_visible(!picking && self.can_select() && !phone);
+        ends[3].set_visible(!picking && !phone);
+        ends[4].set_visible(!picking);
+        if page == Page::Search {
+            ends[3].add_css_class("on");
+        } else {
+            ends[3].remove_css_class("on");
+        }
+        self.header.set_show_title(true);
+    }
+
+    fn titles(&self, page: &Page) -> (String, String) {
+        let n = || photos(self.shown().len());
+        let state = self.state.borrow();
+        match page {
+            Page::Photos => ("Photos".into(), n()),
+            Page::Search => ("Search".into(), if self.entry.text().is_empty() { String::new() } else { n() }),
+            Page::Favourites => ("Favourites".into(), n()),
+            Page::Things => ("Things and Text".into(), String::new()),
+            Page::Folder(at) => {
+                let below = state.below(at).iter().map(|b| b.1.len()).sum::<usize>();
+                (at.last().map_or("Folders", |f| f).to_owned(), photos(below + self.shown().len()))
+            }
+            Page::Albums => {
+                let n = state.albums.len();
+                ("Albums".into(), format!("{n} {}", if n == 1 { "album" } else { "albums" }))
+            }
+            Page::Thing(t) => (t.clone(), n()),
+            Page::Album(a) => (state.album(*a).map(|a| a.name.clone()).unwrap_or_default(), n()),
+            Page::Trash => ("Trash".into(), n()),
+            Page::Library => ("Library".into(), String::new()),
+        }
+    }
+
+    fn places(&self) -> Vec<(&'static str, Vec<Place>)> {
+        let s = self.state.borrow();
+        let live = s.live().count();
+        let loved = s.live().filter(|i| i.photo.favourite).count();
+        let mut all = vec![(
+            "Library",
+            vec![
+                ("Photos".to_owned(), "yaad-photos-symbolic", Page::Photos, live),
+                ("Favourites".to_owned(), "yaad-heart-symbolic", Page::Favourites, loved),
+                ("Folders".to_owned(), "yaad-album-symbolic", Page::Folder(Vec::new()), 0),
+            ],
+        )];
+        // Only there when a model has said something.
+        if s.live().any(|i| !i.things.is_empty() || !i.text.is_empty()) {
+            all.push(("Explore", vec![("Things and Text".to_owned(), "yaad-text-symbolic", Page::Things, 0)]));
+        }
+        all.push(("Albums", vec![("All Albums".to_owned(), "yaad-library-symbolic", Page::Albums, s.albums.len())]));
+        all.push(("Tidy", vec![("Trash".to_owned(), "yaad-trash-symbolic", Page::Trash, s.items.len() - live)]));
+        all
+    }
+
+    fn navigation(self: &Rc<Self>) {
+        let page = self.page.borrow().clone();
+        let places = self.places();
+        clear(&self.nav);
+        for (head, items) in &places {
+            let title = words(head, "kind");
+            title.set_margin_top(16);
+            title.set_margin_start(24);
+            title.set_margin_bottom(4);
+            if *head == "Albums" {
+                title.set_hexpand(true);
+                title.set_valign(gtk::Align::End);
+                let b = gtk::Box::builder().margin_end(16).build();
+                b.append(&title);
+                let add = gtk::Button::builder()
+                    .icon_name("yaad-add-symbolic")
+                    .tooltip_text("New Album (Ctrl+N)")
+                    .action_name("win.new-album")
+                    .valign(gtk::Align::End)
+                    .css_classes(["flat", "image-button", "small"])
+                    .build();
+                b.append(&add);
+                self.nav.append(&b);
+            } else {
+                self.nav.append(&title);
+            }
+            let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["nav"]).build();
+            for (name, icon, to, count) in items {
+                let row = self.place_row(name, icon, *count, false);
+                list.append(&row);
+                let folder = matches!((to, &page), (Page::Folder(_), Page::Folder(_)));
+                if *to == page || folder {
+                    here(&row);
+                }
+            }
+            let mut to: Vec<Result<Page, String>> = items.iter().map(|i| Ok(i.2.clone())).collect();
+            if *head == "Albums" {
+                self.album_rows(&list, &mut to, &page);
+            }
+            let me = self.clone();
+            list.connect_row_activated(move |_, r| match to[r.index() as usize].clone() {
+                Ok(page) => me.go(page),
+                Err(group) => {
+                    let mut open = me.open.borrow_mut();
+                    if !open.remove(&group) {
+                        open.insert(group);
+                    }
+                    drop(open);
+                    me.later();
+                }
+            });
+            self.nav.append(&list);
+        }
+        if self.room.get() == Room::Phone {
+            clear(&self.others);
+            for (head, items) in places {
+                let items: Vec<_> = items.into_iter().filter(|i| i.2 != Page::Photos).collect();
+                let title = words(if head == "Library" { "Explore" } else { head }, "kind");
+                if head != "Explore" {
+                    title.set_margin_start(32);
+                    title.set_margin_top(16);
+                    title.set_margin_bottom(8);
+                    self.others.append(&title);
+                }
+                let list = card();
+                list.set_margin_start(16);
+                list.set_margin_end(16);
+                list.set_margin_bottom(8);
+                for (name, icon, _, count) in &items {
+                    list.append(&self.place_row(name, icon, *count, true));
+                }
+                let me = self.clone();
+                list.connect_row_activated(move |_, r| me.go(items[r.index() as usize].2.clone()));
+                self.others.append(&list);
+            }
+            self.others.append(&gtk::Box::builder().height_request(96).build());
+        }
+        self.quick(&self.rail, true, &page);
+        self.quick(&self.orbit, false, &page);
+    }
+
+    /// Groups that open and close, and the albums.
+    fn album_rows(&self, list: &gtk::ListBox, to: &mut Vec<Result<Page, String>>, page: &Page) {
+        let s = self.state.borrow();
+        let album = |a: &yaad_library::Album, inside: bool| {
+            let icon = if a.query.is_some() { "yaad-smart-symbolic" } else { "yaad-photos-symbolic" };
+            let row = self.place_row(&a.name, icon, s.in_album(a).len(), false);
+            if inside {
+                row.add_css_class("inside");
+            }
+            list.append(&row);
+            if *page == Page::Album(a.id) {
+                here(&row);
+            }
+            Ok(Page::Album(a.id))
+        };
+        for g in &s.groups {
+            let open = self.open.borrow().contains(g);
+            let inside: Vec<_> = s.albums.iter().filter(|a| a.group == *g).collect();
+            let row = self.place_row(g, if open { "yaad-down-symbolic" } else { "yaad-next-symbolic" }, inside.len(), false);
+            row.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
+            list.append(&row);
+            to.push(Err(g.clone()));
+            if open {
+                to.extend(inside.into_iter().map(|a| album(a, true)));
+            }
+        }
+        to.extend(s.albums.iter().filter(|a| a.group.is_empty()).map(|a| album(a, false)));
+    }
+
+    fn place_row(&self, name: &str, icon: &str, count: usize, arrow: bool) -> gtk::ListBoxRow {
+        let b = gtk::Box::builder().spacing(12).build();
+        b.append(&gtk::Image::from_icon_name(icon));
+        let l = gtk::Label::builder().label(name).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        b.append(&l);
+        if count > 0 {
+            b.append(&gtk::Label::builder().label(count.to_string()).css_classes(["dim", "number"]).build());
+        }
+        if arrow {
+            b.append(&gtk::Image::from_icon_name("yaad-next-symbolic"));
+        }
+        gtk::ListBoxRow::builder().child(&b).build()
+    }
+
+    /// The rail on tablets and the bar at the bottom of phones.
+    fn quick(self: &Rc<Self>, to: &gtk::Box, rail: bool, now: &Page) {
+        clear(to);
+        let mut items = vec![
+            ("Photos", "yaad-photos-symbolic", Page::Photos),
+            ("Search", "system-search-symbolic", Page::Search),
+        ];
+        if rail {
+            let b = gtk::Button::builder()
+                .icon_name("yaad-sidebar-symbolic")
+                .tooltip_text("Show Sidebar")
+                .action_name("win.sidebar")
+                .halign(gtk::Align::Center)
+                .css_classes(["flat", "image-button"])
+                .margin_top(9)
+                .build();
+            to.append(&b);
+            items.push(("Favourites", "yaad-heart-symbolic", Page::Favourites));
+        } else {
+            items.push(("Library", "yaad-library-symbolic", Page::Library));
+        }
+        for (name, icon, page) in items {
+            let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+            let i = gtk::Image::builder().icon_name(icon).pixel_size(if rail { 20 } else { 18 }).css_classes(["pill"]).build();
+            i.set_halign(gtk::Align::Center);
+            b.append(&i);
+            b.append(&gtk::Label::new(Some(name)));
+            let button = gtk::Button::builder().child(&b).build();
+            let here = *now == page || (!rail && page == Page::Library && !root(now));
+            if here {
+                button.add_css_class("on");
+            }
+            let me = self.clone();
+            button.connect_clicked(move |_| me.go(page.clone()));
+            to.append(&button);
+        }
+    }
+
+    fn group_buttons(self: &Rc<Self>) {
+        let mut first: Option<gtk::ToggleButton> = None;
+        for (name, g) in [("Years", Group::Years), ("Months", Group::Months), ("All", Group::All)] {
+            let b = gtk::ToggleButton::builder().label(name).active(g == Group::All).build();
+            b.set_group(first.as_ref());
+            first.get_or_insert(b.clone());
+            let me = self.clone();
+            b.connect_toggled(move |b| {
+                if b.is_active() && me.group.get() != g {
+                    me.set_group(g);
+                }
+            });
+            self.groups.append(&b);
+        }
+    }
+
+    /// Keep the three buttons and the page in step.
+    fn show_group(&self) {
+        let at = match self.group.get() {
+            Group::Years => 0,
+            Group::Months => 1,
+            Group::All => 2,
+        };
+        let mut child = self.groups.first_child();
+        for _ in 0..at {
+            child = child.and_then(|c| c.next_sibling());
+        }
+        if let Some(b) = child.and_downcast::<gtk::ToggleButton>() {
+            b.set_active(true);
+        }
+    }
+
+    /// The search field and what it understood.
+    fn finder(self: &Rc<Self>) {
+        let on = *self.page.borrow() == Page::Search && self.picked.borrow().is_none();
+        self.find.set_visible(on);
+        clear(&self.chips);
+        if !on {
+            return;
+        }
+        let typed = self.entry.text().to_string();
+        let text = self.asked();
+        let chips = yaad_query::read(&text, &self.state.borrow().names);
+        self.chips.set_visible(!chips.is_empty());
+        if chips.is_empty() {
+            return;
+        }
+        let side = self.side();
+        let flow = Wrap::new(side);
+        flow.add(&gtk::Label::builder().label("Yaad looked for").css_classes(["dim"]).build());
+        for c in chips {
+            let b = gtk::Box::builder().spacing(8).build();
+            b.append(&gtk::Image::from_icon_name(icon_of(c.kind)));
+            let words = gtk::Box::builder().spacing(4).build();
+            words.append(&gtk::Label::builder().label(c.kind.name()).css_classes(["key"]).build());
+            words.append(&gtk::Label::new(Some(&c.value)));
+            b.append(&words);
+            b.append(&gtk::Image::from_icon_name("yaad-close-symbolic"));
+            let button = gtk::Button::builder().child(&b).css_classes(["chip"]).tooltip_text(format!("Remove {}", c.value)).build();
+            let me = self.clone();
+            button.connect_clicked(move |_| {
+                me.entry.set_text(&yaad_query::without(&me.asked(), &c));
+                me.entry.set_position(-1);
+            });
+            flow.add(&button);
+        }
+        if !self.shown().is_empty() {
+            let save = gtk::Button::builder().label("Save as Smart Album").build();
+            let me = self.clone();
+            save.connect_clicked(move |_| me.save_search());
+            flow.add(&save);
+        }
+        self.chips.append(&flow);
+        if !text.eq_ignore_ascii_case(&typed) && !self.shown().is_empty() {
+            let said = Wrap::new(side);
+            said.set_margin_top(8);
+            let l = gtk::Label::new(None);
+            l.set_markup(&format!("Showing results for <b>“{}”</b>.", glib::markup_escape_text(&text)));
+            said.add(&l);
+            let as_is = gtk::Button::builder().label(format!("Search for “{typed}”")).css_classes(["flat"]).build();
+            let me = self.clone();
+            as_is.connect_clicked(move |_| {
+                me.exact.set(true);
+                me.later();
+            });
+            said.add(&as_is);
+            self.chips.append(&said);
+        }
+    }
+
+    /// The way through the folders; what can be made on Albums.
+    fn above(self: &Rc<Self>) {
+        clear(&self.above);
+        let bar = Wrap::new(self.side());
+        bar.set_margin_top(24);
+        match &*self.page.borrow() {
+            Page::Folder(at) => {
+                bar.set_margin_start(self.side() - 12);
+                let top = self.settings.borrow().folder.file_name().map_or_else(|| "/".into(), |n| n.to_string_lossy().into_owned());
+                for n in 0..=at.len() {
+                    let b = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+                    if n > 0 {
+                        b.append(&gtk::Image::builder().icon_name("yaad-next-symbolic").css_classes(["dim"]).build());
+                    }
+                    let name = if n == 0 { &top } else { &at[n - 1] };
+                    let button = gtk::Button::builder().label(name).css_classes(["flat"]).build();
+                    if n < at.len() {
+                        button.add_css_class("dim");
+                    }
+                    let (me, to) = (self.clone(), at[..n].to_vec());
+                    button.connect_clicked(move |_| {
+                        if to.is_empty() {
+                            me.trail.borrow_mut().retain(|p| *p == Page::Library);
+                        }
+                        me.go(Page::Folder(to.clone()));
+                    });
+                    b.append(&button);
+                    bar.add(&b);
+                }
+            }
+            Page::Albums => {
+                let make = |name: &str, icon: &str| {
+                    let b = gtk::Box::builder().spacing(8).build();
+                    b.append(&gtk::Image::from_icon_name(icon));
+                    b.append(&gtk::Label::new(Some(name)));
+                    let b = gtk::Button::builder().child(&b).build();
+                    bar.add(&b);
+                    b
+                };
+                let new = make("New Album", "yaad-add-symbolic");
+                new.add_css_class("suggested-action");
+                new.set_action_name(Some("win.new-album"));
+                let me = self.clone();
+                make("New Group", "yaad-album-symbolic").connect_clicked(move |_| crate::dialogs::new_group(&me));
+            }
+            _ => return,
+        }
+        self.above.append(&bar);
+    }
+
+    fn save_search(self: &Rc<Self>) {
+        let query = self.asked().trim().to_owned();
+        let mut name = query.clone();
+        if let Some(c) = name.chars().next() {
+            name.replace_range(..c.len_utf8(), &c.to_uppercase().to_string());
+        }
+        if self.state.borrow().albums.iter().any(|a| a.name == name) {
+            return self.say(&format!("There is already an album “{name}”"), None::<fn(&Rc<Ui>)>);
+        }
+        if self.change(|l| l.add_album(&name, Some(&query)).map(drop)) {
+            self.say("Smart album saved. New photos join by themselves.", None::<fn(&Rc<Ui>)>);
+        }
+    }
+
+    fn side(&self) -> i32 {
+        match self.room.get() {
+            Room::Wide => 48,
+            Room::Tablet => 24,
+            Room::Phone => 16,
+        }
+    }
+
+    fn content(self: &Rc<Self>) {
+        let page = self.page.borrow().clone();
+        clear(&self.months);
+        if page == Page::Library {
+            return self.pages.set_visible_child_name("library");
+        }
+        let shown = self.shown();
+        self.action_bar(&page);
+        let covers = match &page {
+            Page::Things => true,
+            Page::Albums => !self.state.borrow().albums.is_empty() || !self.state.borrow().groups.is_empty(),
+            Page::Folder(at) => !self.state.borrow().below(at).is_empty(),
+            _ => false,
+        };
+        if shown.is_empty() && !covers {
+            clear(&self.note);
+            self.empty(&page);
+            return self.pages.set_visible_child_name("note");
+        }
+        self.pages.set_visible_child_name("grid");
+        let width = self.width.get();
+        if width < 100 {
+            // Not on screen yet: the ruler will say when.
+            return;
+        }
+        let inner = width - 2 * self.side();
+        let mut lines = Vec::new();
+        let group = self.group.get();
+        self.show_group();
+        match &page {
+            Page::Photos if group == Group::Years => {
+                lines.push(Line::Space(24));
+                let covers = by(&shown, |i| i.year).into_iter().map(|(y, l)| cover(&l, y.to_string(), photos(l.len()), Goal::Year(y)));
+                self.covers(&mut lines, covers.collect(), inner, 220, 0.75);
+            }
+            Page::Photos if group == Group::Months => {
+                lines.push(Line::Space(24));
+                let covers = by(&shown, |i| (i.year, i.month)).into_iter().map(|((y, m), l)| {
+                    cover(&l, format!("{} {y}", MONTHS[m as usize - 1]), photos(l.len()), Goal::Month(y, m))
+                });
+                self.covers(&mut lines, covers.collect(), inner, 220, 0.75);
+            }
+            Page::Photos if self.settings.borrow().by_added => {
+                lines.push(Line::Space(24));
+                for (day, l) in by(&shown, |i| local_day(i.photo.added)) {
+                    let behind = &self.state.borrow().behind;
+                    let front: Vec<_> = l.iter().filter(|i| !behind.contains(&i.id())).cloned().collect();
+                    if front.is_empty() {
+                        continue;
+                    }
+                    lines.push(Line::Heading { title: format!("Added {}", said_day(day)), sub: photos(l.len()), month: None });
+                    self.wall(&mut lines, &front, inner, &[]);
+                    lines.push(Line::Space(28));
+                }
+            }
+            Page::Photos => {
+                lines.push(Line::Space(24));
+                let months = by(&shown, |i| (i.year, i.month));
+                for ((y, m), l) in &months {
+                    let state = self.state.borrow();
+                    let front: Vec<_> = l.iter().filter(|i| !state.behind.contains(&i.id())).cloned().collect();
+                    if front.is_empty() {
+                        continue;
+                    }
+                    let mut places: Vec<String> = Vec::new();
+                    for p in l.iter().flat_map(|i| &i.places) {
+                        if !places.contains(p) {
+                            places.push(p.clone());
+                        }
+                    }
+                    let sub = if places.is_empty() { photos(l.len()) } else { places.join(", ") };
+                    lines.push(Line::Heading { title: format!("{} {y}", MONTHS[*m as usize - 1]), sub, month: Some((*y, *m)) });
+                    drop(state);
+                    self.wall(&mut lines, &front, inner, &[]);
+                    lines.push(Line::Space(28));
+                }
+                if self.room.get() == Room::Wide {
+                    self.month_buttons(&months.iter().map(|m| m.0).collect::<Vec<_>>());
+                }
+            }
+            Page::Things => {
+                lines.push(Line::Space(24));
+                let head = |title: &str| Line::Heading { title: title.into(), sub: String::new(), month: None };
+                let texts: Vec<_> = self
+                    .with_text()
+                    .iter()
+                    .map(|i| {
+                        let mut said = i.text.lines().map(str::trim).filter(|l| !l.is_empty());
+                        let first = said.next().unwrap_or_default().to_owned();
+                        Cover { key: Some(i.key.clone()), title: first, sub: said.collect::<Vec<_>>().join(", "), goal: Goal::Photo(i.id()) }
+                    })
+                    .collect();
+                if !texts.is_empty() {
+                    lines.push(head("Text in Photos"));
+                    self.covers(&mut lines, texts, inner, 220, 0.75);
+                    lines.push(Line::Space(8));
+                }
+                let state = self.state.borrow();
+                let mut things: Vec<_> = state
+                    .names
+                    .things
+                    .iter()
+                    .map(|t| (t, state.on(&Page::Thing(t.clone()), "")))
+                    .filter(|t| !t.1.is_empty())
+                    .collect();
+                things.sort_by_key(|t| std::cmp::Reverse(t.1.len()));
+                if !things.is_empty() {
+                    lines.push(head("Things and Scenes"));
+                    // A photo can have many things in it: show it once if possible.
+                    let mut used = BTreeSet::new();
+                    let covers = things.iter().map(|(t, l)| {
+                        let face = l.iter().find(|i| !used.contains(&i.id())).unwrap_or(&l[0]);
+                        used.insert(face.id());
+                        cover(std::slice::from_ref(face), (*t).clone(), photos(l.len()), Goal::Thing((*t).clone()))
+                    });
+                    self.covers(&mut lines, covers.collect(), inner, 140, 1.0);
+                }
+            }
+            Page::Folder(at) => {
+                lines.push(Line::Space(16));
+                let below = self.state.borrow().below(at);
+                let covers = below.iter().map(|(f, l)| cover(l, f.clone(), photos(l.len()), Goal::Folder(f.clone())));
+                self.covers(&mut lines, covers.collect(), inner, 200, 0.75);
+                self.wall(&mut lines, &shown, inner, &[]);
+            }
+            Page::Albums => {
+                lines.push(Line::Space(32));
+                let state = self.state.borrow();
+                let loose = String::new();
+                for g in state.groups.iter().chain([&loose]) {
+                    let inside: Vec<_> = state.albums.iter().filter(|a| a.group == *g).collect();
+                    if g.is_empty() && inside.is_empty() {
+                        continue;
+                    }
+                    let title = if !g.is_empty() { g } else if state.groups.is_empty() { "Your Albums" } else { "Other Albums" };
+                    let sub = if inside.is_empty() { "No albums in this group yet." } else { "" };
+                    lines.push(Line::Heading { title: title.into(), sub: sub.into(), month: None });
+                    let covers = inside.iter().map(|a| {
+                        let l = state.in_album(a);
+                        let sub = format!("{}{}", if a.query.is_some() { "Smart, " } else { "" }, photos(l.len()));
+                        Cover { key: (!l.is_empty()).then(|| best(&l).key.clone()), title: a.name.clone(), sub, goal: Goal::Album(a.id) }
+                    });
+                    self.covers(&mut lines, covers.collect(), inner, 200, 0.75);
+                    lines.push(Line::Space(8));
+                }
+            }
+            Page::Album(_) | Page::Thing(_) => {
+                let state = self.state.borrow();
+                let album = if let Page::Album(a) = &page { state.album(*a) } else { None };
+                let kind = match album {
+                    Some(a) if a.query.is_some() => "Smart album".to_owned(),
+                    Some(a) if !a.group.is_empty() => format!("Album in {}", a.group),
+                    Some(_) => "Album".into(),
+                    None => "Thing".into(),
+                };
+                let mut sub = photos(shown.len());
+                if let Some(q) = album.and_then(|a| a.query.as_ref()) {
+                    sub = format!("Finds “{q}” · {sub}");
+                }
+                lines.push(Line::Detail {
+                    key: best(&shown).key.clone(),
+                    kind,
+                    title: self.titles(&page).0,
+                    sub,
+                    album: album.map(|a| a.id),
+                });
+                drop(state);
+                self.wall(&mut lines, &shown, inner, &[]);
+            }
+            Page::Search => {
+                let chips = yaad_query::read(&self.asked(), &self.state.borrow().names);
+                self.wall(&mut lines, &shown, inner, &chips);
+            }
+            _ => {
+                lines.push(Line::Space(24));
+                self.wall(&mut lines, &shown, inner, &[]);
+            }
+        }
+        // Room for the bars that float over the end.
+        lines.push(Line::Space(if self.room.get() == Room::Phone { 104 } else { 72 }));
+        self.grid.set(lines, self.side());
+        if self.fresh.take() {
+            self.grid.top();
+        }
+    }
+
+    fn wall(&self, lines: &mut Vec<Line>, items: &[Rc<Item>], width: i32, chips: &[yaad_query::Chip]) {
+        let state = self.state.borrow();
+        let photos_page = *self.page.borrow() == Page::Photos;
+        let phone = self.room.get() == Room::Phone;
+        let gap = if phone { 2 } else { 4 };
+        let fitted = if phone {
+            let side = (width - 2 * gap) / 3;
+            rows::columns(items.len(), 3, side, side)
+        } else {
+            let shapes: Vec<f64> = items.iter().map(|i| i.shape).collect();
+            rows::justify(&shapes, width, self.settings.borrow().row, gap)
+        };
+        let why = chips
+            .iter()
+            .map(|c| if c.kind == yaad_query::Kind::Word { format!("Text: {}", c.value) } else { c.value.clone() })
+            .collect::<Vec<_>>()
+            .join(", ");
+        for r in fitted {
+            let tiles = items[r.items]
+                .iter()
+                .zip(r.widths)
+                .map(|(i, width)| Tile {
+                    id: i.id(),
+                    key: i.key.clone(),
+                    says: i.says(),
+                    width,
+                    favourite: i.photo.favourite,
+                    stack: if photos_page { state.stacks.get(&i.id()).copied().unwrap_or(0) } else { 0 },
+                    why: if phone { String::new() } else { why.clone() },
+                })
+                .collect();
+            lines.push(Line::Photos { tiles, height: r.height, gap });
+        }
+    }
+
+    fn covers(&self, lines: &mut Vec<Line>, covers: Vec<Cover>, width: i32, least: i32, shape: f64) {
+        let across = if self.room.get() == Room::Phone { 2 } else { ((width + 24) / (least + 24)).max(1) };
+        let w = (width - 24 * (across - 1)) / across;
+        let height = (f64::from(w) * shape) as i32;
+        for r in rows::columns(covers.len(), across as usize, w, height) {
+            lines.push(Line::Covers { covers: covers[r.items].to_vec(), width: w, height });
+        }
+    }
+
+    fn month_buttons(self: &Rc<Self>, months: &[(i32, u32)]) {
+        // 24 px each: when they don't all fit, years are enough.
+        let fit = (self.pages.height() - 32).max(240) as usize / 28;
+        let year = |i: usize| i == 0 || months[i - 1].0 != months[i].0;
+        let mut show: Vec<usize> = (0..months.len()).collect();
+        if show.len() > fit {
+            show.retain(|&i| year(i));
+        }
+        let step = show.len().div_ceil(fit).max(1);
+        for i in show.into_iter().step_by(step) {
+            let (y, m) = months[i];
+            let text = if year(i) { y.to_string() } else { MONTHS[m as usize - 1][..3].to_owned() };
+            let b = gtk::Button::builder().label(text).halign(gtk::Align::End).css_classes(["flat"]).build();
+            b.update_property(&[gtk::accessible::Property::Label(&format!("{} {y}", MONTHS[m as usize - 1]))]);
+            if year(i) {
+                b.add_css_class("year");
+            }
+            let me = self.clone();
+            b.connect_clicked(move |_| me.grid.jump((y, m)));
+            self.months.append(&b);
+        }
+    }
+
+    /// What can be done with the selected photos.
+    fn action_bar(self: &Rc<Self>, page: &Page) {
+        clear(&self.actions);
+        let phone = self.room.get() == Room::Phone;
+        let make = |name: &str, icon: &str, class: &str| {
+            let b = gtk::Box::builder().spacing(8).build();
+            b.append(&gtk::Image::from_icon_name(icon));
+            if !phone {
+                b.append(&gtk::Label::new(Some(name)));
+            }
+            (b, name.to_owned(), class.to_owned())
+        };
+        let button = |(b, name, class): (gtk::Box, String, String), f: fn(&Rc<Ui>, Vec<i64>)| {
+            let button = gtk::Button::builder().child(&b).tooltip_text(name).css_classes([class]).build();
+            let me = self.clone();
+            button.connect_clicked(move |_| f(&me, me.picks()));
+            self.actions.append(&button);
+            button
+        };
+        button(make("Favourite", "yaad-heart-symbolic", "suggested-action"), |ui, ids| {
+            ui.select(false);
+            if ui.change(|l| l.set_favourite(&ids, true)) {
+                ui.say(&format!("{} added to Favourites", photos(ids.len())), None::<fn(&Rc<Ui>)>);
+            }
+        });
+        let state = self.state.borrow();
+        let inside = match page {
+            Page::Album(a) => state.album(*a).filter(|a| a.query.is_none()).map(|a| a.id),
+            _ => None,
+        };
+        if inside.is_some() {
+            button(make("Remove From Album", "yaad-album-symbolic", "fill"), |ui, ids| {
+                let album = if let Page::Album(a) = *ui.page.borrow() { a } else { return };
+                ui.to_album(album, ids, false);
+            });
+        } else {
+            button(make("Add to Album", "yaad-album-symbolic", "fill"), crate::dialogs::add_to_album);
+        }
+        let delete = button(make("Delete", "yaad-trash-symbolic", "danger"), |ui, ids| {
+            ui.select(false);
+            ui.trash(ids);
+        });
+        delete.add_css_class("flat");
+        delete.set_hexpand(true);
+        delete.set_halign(gtk::Align::End);
+    }
+
+    /// A page with nothing on it says what to do about that.
+    fn empty(self: &Rc<Self>, page: &Page) {
+        if *page == Page::Search {
+            return self.search_ideas();
+        }
+        let folder = self.settings.borrow().folder.clone();
+        let trouble = self.trouble.borrow().clone();
+        let place = folder.display().to_string();
+        let (title, text, steps): (&str, String, &[&str]) = match page {
+            Page::Photos if !trouble.is_empty() => ("Photo Folder Not Found", format!("Yaad can’t read {place}."), &[]),
+            Page::Photos if self.scanning.get() => ("Finding Your Photos", format!("Yaad is looking in {place}."), &[]),
+            Page::Photos => ("No Photos Yet", format!("There are no photos in {place}."), &[]),
+            Page::Favourites => (
+                "No Favourites Yet",
+                "The photos you like, all in one place.".into(),
+                &["Open a photo you love", "Select the heart", "Come back here to see them all"],
+            ),
+            Page::Albums => ("No Albums Yet", "Put photos together that belong together.".into(), &[]),
+            Page::Trash => ("Trash Is Empty", "Photos stay here for 30 days. Then they go to the computer’s own Trash.".into(), &[]),
+            Page::Album(a) if self.state.borrow().album(*a).is_some_and(|a| a.query.is_none()) => (
+                "No Photos in This Album",
+                "Put the photos that belong together in one place.".into(),
+                &["Go to Photos", "Press Select and choose photos", "Press Add to Album"],
+            ),
+            _ => ("No Photos Yet", "Photos show here when they match.".into(), &[]),
+        };
+        let b = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .margin_top(96)
+            .margin_start(16)
+            .margin_end(16)
+            .build();
+        b.append(&words(title, "section"));
+        let l = words(&text, "dim");
+        l.set_margin_bottom(4);
+        b.append(&l);
+        for (i, s) in steps.iter().enumerate() {
+            let row = gtk::Box::builder().spacing(12).build();
+            let n = gtk::Label::builder().label((i + 1).to_string()).css_classes(["step"]).valign(gtk::Align::Center).build();
+            if i == 0 {
+                n.add_css_class("first");
+            }
+            row.append(&n);
+            row.append(&gtk::Label::new(Some(s)));
+            b.append(&row);
+        }
+        if *page == Page::Photos && !self.scanning.get() {
+            let choose = gtk::Button::builder().label("Choose Folder…").halign(gtk::Align::Start).css_classes(["suggested-action"]).build();
+            let me = self.clone();
+            choose.connect_clicked(move |_| crate::dialogs::choose_folder(&me, |_| {}));
+            b.append(&choose);
+        }
+        self.note.append(&adw::Clamp::builder().maximum_size(320).child(&b).build());
+    }
+
+    fn search_ideas(self: &Rc<Self>) {
+        let side = self.side();
+        let page = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(24)
+            .margin_start(side)
+            .margin_end(side)
+            .margin_top(8)
+            .margin_bottom(96)
+            .build();
+        let text = self.entry.text();
+        if !text.trim().is_empty() {
+            let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).margin_top(48).margin_bottom(24).build();
+            b.append(&gtk::Image::builder().icon_name("system-search-symbolic").pixel_size(48).margin_bottom(12).build());
+            for (t, c) in [(format!("No Results for “{text}”"), "section"), ("Try a name, a place, a month or a thing.".into(), "dim")] {
+                let l = words(&t, c);
+                l.set_xalign(0.5);
+                l.set_justify(gtk::Justification::Center);
+                b.append(&l);
+            }
+            page.append(&b);
+        }
+        let recent = self.settings.borrow().recent.clone();
+        if text.is_empty() && !recent.is_empty() {
+            let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
+            let head = gtk::Box::builder().build();
+            let title = words("Recent Searches", "section");
+            title.set_hexpand(true);
+            head.append(&title);
+            let forget = gtk::Button::builder().label("Clear").css_classes(["flat"]).build();
+            let me = self.clone();
+            forget.connect_clicked(move |_| {
+                let old = std::mem::take(&mut me.settings.borrow_mut().recent);
+                me.settings.borrow().save();
+                me.later();
+                me.say("Recent searches cleared", Some(move |ui: &Rc<Ui>| {
+                    ui.settings.borrow_mut().recent = old.clone();
+                    ui.settings.borrow().save();
+                    ui.later();
+                }));
+            });
+            head.append(&forget);
+            b.append(&head);
+            let list = card();
+            for r in &recent {
+                list.append(&self.place_row(r, "yaad-recent-symbolic", 0, false));
+            }
+            let me = self.clone();
+            list.connect_row_activated(move |_, r| me.search(&recent[r.index() as usize]));
+            b.append(&list);
+            page.append(&b);
+        }
+        // Only ideas that find something here.
+        let state = self.state.borrow();
+        let mut ideas: Vec<String> = Vec::new();
+        ideas.extend(state.names.things.iter().take(4).map(|t| t.to_lowercase()));
+        for c in ["something yellow", "something blue", "something green", "sunset", "summer", "winter", "screenshots"] {
+            ideas.push(c.into());
+        }
+        if let Some(i) = state.live().last() {
+            ideas.push(i.year.to_string());
+        }
+        ideas.retain(|i| !state.on(&Page::Search, i).is_empty());
+        ideas.truncate(8);
+        drop(state);
+        if !ideas.is_empty() {
+            let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
+            b.append(&words("Try These", "section"));
+            let flow = Wrap::new(0);
+            for i in ideas {
+                let button = gtk::Button::builder().label(&i).build();
+                let me = self.clone();
+                button.connect_clicked(move |_| me.search(&i));
+                flow.add(&button);
+            }
+            b.append(&flow);
+            page.append(&b);
+        }
+        self.note.append(&page);
+    }
+}
+
+/// This row is the page that is open.
+fn here(row: &gtk::ListBoxRow) {
+    row.add_css_class("here");
+    row.update_state(&[gtk::accessible::State::Selected(Some(true))]);
+}
+
+/// Is it one of the places in a phone's bar?
+fn root(page: &Page) -> bool {
+    matches!(page, Page::Photos | Page::Search | Page::Library)
+}
+
+fn icon_of(kind: yaad_query::Kind) -> &'static str {
+    use yaad_query::Kind;
+    match kind {
+        Kind::Person => "yaad-people-symbolic",
+        Kind::Place => "yaad-place-symbolic",
+        Kind::Time => "yaad-time-symbolic",
+        Kind::Thing => "yaad-thing-symbolic",
+        Kind::Colour => "yaad-colour-symbolic",
+        Kind::Word => "yaad-text-symbolic",
+    }
+}
+
+/// Neighbours with the same key, together.
+fn by<K: PartialEq>(items: &[Rc<Item>], key: impl Fn(&Item) -> K) -> Vec<(K, Vec<Rc<Item>>)> {
+    let mut all: Vec<(K, Vec<Rc<Item>>)> = Vec::new();
+    for i in items {
+        let k = key(i);
+        match all.last_mut() {
+            Some(g) if g.0 == k => g.1.push(i.clone()),
+            _ => all.push((k, vec![i.clone()])),
+        }
+    }
+    all
+}
+
+fn local_day(seconds: i64) -> (i32, i32, i32) {
+    glib::DateTime::from_unix_local(seconds).map_or((1970, 1, 1), |t| t.ymd())
+}
+
+/// `Today`, `Yesterday` or `on 19 December 2026`
+fn said_day(day: (i32, i32, i32)) -> String {
+    let now = glib::DateTime::now_local().ok();
+    if now.as_ref().is_some_and(|n| n.ymd() == day) {
+        "Today".into()
+    } else if now.and_then(|n| n.add_days(-1).ok()).is_some_and(|n| n.ymd() == day) {
+        "Yesterday".into()
+    } else {
+        format!("on {} {} {}", day.2, MONTHS[day.1 as usize - 1], day.0)
+    }
+}
+
+/// The photo that stands for the others.
+fn best(items: &[Rc<Item>]) -> &Rc<Item> {
+    items.iter().find(|i| i.photo.favourite).unwrap_or(&items[0])
+}
+
+fn cover(items: &[Rc<Item>], title: String, sub: String, goal: Goal) -> Cover {
+    Cover { key: Some(best(items).key.clone()), title, sub, goal }
+}
+
+pub fn clear(b: &gtk::Box) {
+    while let Some(c) = b.first_child() {
+        b.remove(&c);
+    }
+}
+
+/// Rows on a white card.
+pub fn card() -> gtk::ListBox {
+    gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["card"]).build()
+}

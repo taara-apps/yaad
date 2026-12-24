@@ -1,0 +1,18 @@
+[package]
+name = "yaad-cli"
+description = "Yaad's bricks from the terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "yaad-brick"
+path = "src/main.rs"
+
+[dependencies]
+yaad-models = { path = "../bricks/models" }
+yaad-query = { path = "../bricks/query" }
+yaad-scan = { path = "../bricks/scan" }
+yaad-thumb = { path = "../bricks/thumb" }
+yaad-tidy = { path = "../bricks/tidy" }

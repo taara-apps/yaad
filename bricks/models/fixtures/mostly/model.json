@@ -1,0 +1,13 @@
+{
+  "protocol": 1,
+  "name": "Mostly",
+  "about": "Says which colour there is most of. For trying Yaad out.",
+  "does": ["tags"],
+  "onnx": {
+    "file": "mostly.onnx",
+    "labels": "labels.txt",
+    "size": 8,
+    "output": "ready",
+    "threshold": 0.6
+  }
+}

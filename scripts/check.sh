@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Every check: the bricks stay apart, everything builds without
+# warnings, and the tests pass.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+for toml in bricks/*/Cargo.toml; do
+  if grep -nE '^(yaad-|gtk|adw|glib)' "$toml"; then
+    echo "$toml: a brick depends on another brick or on GTK (docs/bricks.md, rule 1)" >&2
+    exit 1
+  fi
+done
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace

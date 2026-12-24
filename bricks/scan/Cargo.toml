@@ -1,0 +1,16 @@
+[package]
+name = "yaad-scan"
+description = "Finds photos in folders and reads their date, place and camera"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+imagesize = "0.14"
+kamadak-exif = "0.6"
+walkdir = "2.5"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,177 @@
+/* Yaad in Taara UI.
+   The colours by name are in light.css and dark.css; everything here uses the
+   names. The photo viewer is dark in both. */
+
+window, tooltip, popover, popover.background { font-family: "Lexend", sans-serif; }
+window, popover, popover.background, dialog { font-size: 14px; }
+
+/* ------------------------------------------------------------ type */
+.big { font-size: 32px; font-weight: 400; }
+.section { font-size: 20px; font-weight: 700; }
+.heading { font-size: 16px; font-weight: 700; }
+.name { font-weight: 600; }
+.sub { font-size: 12px; color: @t_text2; }
+.kind { font-size: 12px; font-weight: 600; color: @t_text2; }
+.dim { color: @t_text2; }
+.number { font-size: 12px; font-feature-settings: "tnum"; }
+
+/* ------------------------------------------------------------ controls */
+button, menubutton > button { border-radius: 9999px; font-weight: 600; min-height: 34px; padding: 0 16px; }
+button.image-button, menubutton > button.image-button { min-width: 34px; padding: 0; }
+button.text-button:not(.flat):not(.suggested-action):not(.destructive-action), button.fill, menubutton.fill > button { background-color: @t_fill; }
+button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):hover, button.fill:hover, menubutton.fill > button:hover { background-color: @t_tint; }
+button.flat { background: none; }
+button.flat:hover, headerbar button:not(.fill):not(.suggested-action):hover { background-color: @t_hover; }
+button.danger { color: @destructive_color; }
+button:focus-visible, .tile:focus-visible, row:focus-visible, switch:focus-visible { outline: 2px solid @accent_color; outline-offset: 2px; }
+button:disabled { opacity: 0.45; }
+headerbar button.on { background-color: @accent_bg_color; color: @accent_fg_color; }
+headerbar { min-height: 52px; padding: 0 12px; background-color: @window_bg_color; box-shadow: none; border-bottom: 1px solid @t_separator; }
+headerbar button:not(.text-button) > image, headerbar menubutton image { -gtk-icon-size: 20px; }
+headerbar windowcontrols { border-spacing: 12px; margin: 0 4px 0 8px; }
+headerbar windowcontrols > button { min-width: 24px; min-height: 24px; padding: 0; background: none; }
+headerbar windowcontrols > button > image { -gtk-icon-size: 16px; min-width: 24px; min-height: 24px; padding: 0; border-radius: 9999px; background-color: @t_fill; }
+headerbar windowcontrols > button:hover > image { background-color: @t_tint; }
+.title-sub { font-size: 12px; color: @t_text2; }
+
+entry { border-radius: 9999px; min-height: 40px; padding: 0 16px; background-color: @t_fill; box-shadow: inset 0 0 0 1px @t_edge; }
+entry:focus-within { outline: none; box-shadow: inset 0 0 0 2px @accent_color; }
+entry.search { min-height: 36px; }
+selection, entry > text > selection, label > selection { background-color: @accent_bg_color; color: @accent_fg_color; }
+
+.segments { background-color: @t_fill; border-radius: 9999px; padding: 4px; border-spacing: 2px; }
+.segments > button { min-height: 28px; padding: 0 14px; background: none; color: @t_text2; }
+.segments > button:hover { background-color: @t_hover; }
+.segments > button:checked { background-color: @view_bg_color; color: @window_fg_color; box-shadow: 0 1px 3px alpha(#182431, 0.16), inset 0 0 0 1px @t_edge; }
+
+switch { border-radius: 9999px; padding: 3px 4px; background-color: @t_fill; box-shadow: inset 0 0 0 1px @t_edge; }
+switch > slider { min-width: 22px; min-height: 22px; border-radius: 9999px; background-color: @t_knob; box-shadow: 0 1px 2px alpha(black, 0.25); }
+switch:checked { background-color: @accent_bg_color; box-shadow: none; }
+switch:checked > slider { background-color: @accent_fg_color; }
+switch > image { color: @t_text2; opacity: 1; -gtk-icon-size: 12px; }
+switch:checked > image { color: @accent_fg_color; }
+
+scale > trough { min-height: 4px; border-radius: 9999px; background-color: @t_edge; }
+scale > trough > highlight { background-color: @t_edge; }
+scale > trough > slider { min-width: 18px; min-height: 18px; margin: -7px; background-color: @accent_bg_color; box-shadow: 0 1px 4px alpha(black, 0.3); }
+
+popover > contents { border-radius: 24px; padding: 8px; background-color: @popover_bg_color; box-shadow: @t_shadow_2; }
+popover.menu > contents { padding: 8px; }
+popover.menu modelbutton, .pick { border-radius: 9999px; min-height: 36px; padding: 0 12px; font-weight: 400; }
+popover.menu modelbutton:hover, popover.menu modelbutton:selected { background-color: @t_hover; }
+popover.menu accelerator { color: @t_text2; font-size: 12px; }
+popover.menu separator { margin: 4px 12px; background-color: @t_separator; }
+popover.size > contents { padding: 16px 20px; }
+
+toast { border-radius: 9999px; background-color: @t_inkline; color: white; box-shadow: @t_shadow_2; }
+toast .heading { font-size: 14px; font-weight: 400; }
+toast button.text-button:not(.flat):not(.suggested-action):not(.destructive-action) { background-color: alpha(white, 0.18); color: white; }
+toast button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):hover { background-color: alpha(white, 0.28); }
+.above-bar toast { margin-bottom: 72px; }
+tooltip.background { border-radius: 9999px; background-color: @t_inkline; color: white; padding: 8px 12px; }
+
+/* ------------------------------------------------------------ getting around */
+.side { background-color: @sidebar_bg_color; }
+.side headerbar, .rail headerbar { background-color: @sidebar_bg_color; border-bottom-color: transparent; }
+.side headerbar .app-name { font-size: 16px; font-weight: 600; }
+.side headerbar .alpha { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; color: @accent_fg_color; background-color: @accent_bg_color; }
+.nav { background: none; }
+.nav > row { min-height: 36px; padding: 0 12px; border-radius: 8px; margin: 2px 12px; }
+.nav > row:hover { background-color: @t_hover; }
+.nav > row.here { background-color: @accent_bg_color; color: @accent_fg_color; font-weight: 600; }
+.nav > row.here .dim { color: @accent_fg_color; font-weight: 400; }
+.nav > label { padding: 16px 24px 4px; }
+
+.rail { background-color: @sidebar_bg_color; }
+.rail > button, .orbit > button { background: none; padding: 0; font-size: 11px; font-weight: 400; min-height: 48px; }
+.rail > button .pill { min-width: 56px; min-height: 32px; border-radius: 9999px; }
+.rail > button.on { font-weight: 600; }
+.rail > button.on .pill { background-color: @accent_bg_color; color: @accent_fg_color; }
+.orbit { margin: 12px; padding: 4px; border-radius: 9999px; background-color: @t_raised; box-shadow: @t_shadow_2; }
+.orbit > button { color: @t_text2; }
+.orbit > button.on { color: @window_fg_color; font-weight: 700; }
+
+.months > button { min-height: 24px; padding: 0 8px; font-size: 12px; font-weight: 400; background: none; color: @t_text2; }
+.months > button.year { font-weight: 600; color: @window_fg_color; }
+.months > button:hover { background-color: @t_hover; }
+
+/* ------------------------------------------------------------ photos */
+.wall { background: none; }
+.wall > row { padding: 0; background: none; border-radius: 0; }
+.tile { padding: 0; min-width: 0; min-height: 0; border-radius: 8px; background: none; box-shadow: none; font-weight: 400; }
+.tile > overlay { border-radius: 8px; background-color: @t_fill; }
+.square .tile, .square .tile > overlay { border-radius: 0; }
+.cover, .tile .cover { border-radius: 16px; background-color: @t_fill; }
+.tile.album { border-radius: 16px; }
+.badge { margin: 6px; min-height: 24px; padding: 0 8px; border-radius: 9999px; background-color: alpha(black, 0.6); color: white; font-size: 12px; font-weight: 400; }
+.loved { margin: 8px; color: white; -gtk-icon-shadow: 0 1px 3px alpha(black, 0.6); }
+.picked .ring { border-radius: 8px; border: 3px solid @accent_bg_color; box-shadow: inset 0 0 0 3px @view_bg_color; }
+.tick { margin: 12px; min-width: 20px; min-height: 20px; border-radius: 7px; background-color: alpha(white, 0.85); box-shadow: inset 0 0 0 1px #8a939c; -gtk-icon-size: 14px; }
+.picked .tick { background-color: @accent_bg_color; color: @accent_fg_color; box-shadow: none; }
+
+.actions { margin: 12px; padding: 8px; border-radius: 9999px; background-color: @t_raised; box-shadow: @t_shadow_2; }
+.chip { background-color: @accent_bg_color; color: @accent_fg_color; padding: 0 12px 0 14px; }
+.chip:hover { background-color: alpha(@accent_bg_color, 0.85); }
+.chip .key { font-weight: 400; }
+
+.card { border-radius: 16px; background-color: @card_bg_color; box-shadow: @t_shadow_1; }
+.card > row { padding: 0 16px; min-height: 46px; background: none; }
+.card > row:not(:first-child) { border-top: 1px solid @t_separator; }
+.card > row.activatable:hover { background-color: @t_hover; }
+.card > row:first-child { border-top-left-radius: 16px; border-top-right-radius: 16px; }
+.card > row:last-child { border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; }
+.step { min-width: 24px; min-height: 24px; border-radius: 9999px; font-size: 12px; font-weight: 700; background-color: @t_fill; color: @t_text2; }
+.step.first { background-color: @accent_bg_color; color: @accent_fg_color; }
+
+/* ------------------------------------------------------------ one photo */
+.viewer { background-color: #1c1c1e; color: white; }
+.viewer button.image-button { background: none; color: white; }
+.viewer button.image-button:hover { background-color: alpha(white, 0.1); }
+.viewer button.image-button.on { background-color: alpha(white, 0.22); }
+.viewer button.over { background-color: alpha(black, 0.45); }
+.viewer button.over:hover { background-color: alpha(black, 0.65); }
+.viewer button:focus-visible { outline-color: #deddda; }
+.viewer .sub, .viewer .dim { color: #a8a8ae; }
+.viewer .panel { background-color: #242426; padding: 16px; }
+.viewer .film button { padding: 0; min-width: 0; min-height: 0; border-radius: 6px; opacity: 0.75; background: none; }
+.viewer .film button > overlay { border-radius: 6px; }
+.viewer .film button.now { opacity: 1; box-shadow: 0 0 0 2px white; }
+.viewer .tag { min-height: 30px; padding: 0 14px; background: none; color: white; box-shadow: inset 0 0 0 1px #636366; }
+.viewer .tag:hover { background-color: alpha(white, 0.1); }
+.viewer .read { padding: 12px 16px; border-radius: 16px; background-color: #2c2c2e; }
+.viewer .read button { background: none; color: white; margin-left: -12px; padding: 0 12px; }
+.viewer .read button:hover { background-color: alpha(white, 0.1); }
+.phone .viewer .panel { border-radius: 24px 24px 0 0; }
+
+/* ------------------------------------------------------------ dialogs */
+dialog-host > dialog.floating sheet, dialog-host > dialog.alert sheet { border-radius: 24px; box-shadow: @t_shadow_3; background-color: @window_bg_color; }
+dialog headerbar { min-height: 60px; border-bottom: none; }
+dialog headerbar windowcontrols { margin: 0; }
+dialog headerbar windowcontrols > button, dialog headerbar windowcontrols > button > image { min-width: 34px; min-height: 34px; }
+dialog headerbar .title { font-size: 16px; font-weight: 600; }
+floating-sheet > dimming, bottom-sheet > dimming { background-color: @t_scrim; }
+.keycap { min-width: 8px; padding: 2px 8px; border-radius: 4px; background-color: @t_fill; font-size: 12px; font-weight: 600; }
+
+/* Phones: bigger things to touch. */
+.phone headerbar { border-bottom-color: transparent; }
+.phone button:not(.tile):not(.chip) { min-height: 44px; }
+.phone button.image-button { min-width: 44px; }
+.phone windowcontrols button, .phone .segments > button, .phone .film button { min-height: 28px; min-width: 28px; }
+
+/* The rows of a wall are only lines: the photos in them show the focus. */
+.wall > row, .wall > row:focus-visible { outline: none; }
+
+.nav > row.inside { padding-left: 32px; }
+button.small { min-width: 28px; min-height: 28px; padding: 0; }
+.zoom { background-color: rgba(0, 0, 0, .6); color: white; border-radius: 999px; padding: 3px; }
+.zoom button { min-width: 28px; min-height: 28px; padding: 0; background: none; color: white; box-shadow: none; }
+.zoom label { font-size: 12px; font-weight: 600; font-feature-settings: "tnum"; min-width: 44px; }
+checkbutton.choice { padding: 0; }
+button.outline { background: none; box-shadow: inset 0 0 0 1px alpha(currentColor, .25); }
+button.pickone, togglebutton.pickone { border-radius: 999px; }
+.pickone:checked { background-color: @accent_bg_color; color: @accent_fg_color; }
+.danger-text { color: @error_color; font-size: 12px; }
+.face { border-radius: 8px; background-color: alpha(currentColor, .1); }
+.phone .segments button { padding: 0 10px; }
+.phone headerbar { padding: 0 4px; }
+.phone windowcontrols button { min-width: 34px; min-height: 34px; margin: 5px 0; }

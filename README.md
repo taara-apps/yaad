@@ -1,0 +1,58 @@
+<div align="center">
+
+<img src="data/icons/hicolor/scalable/apps/io.github.taara_apps.Yaad.svg" width="112" alt="">
+
+# Yaad
+
+**Keep your photos close.**
+
+A photo library for Linux that works offline.
+
+</div>
+
+> [!WARNING]
+> Yaad is in alpha. Parts of it are missing, it has bugs, and there are no packages yet, so you have
+> to build it yourself. An update may not be able to read an older library, which means albums and
+> favourites can be lost. Keep a backup of your photos, and don't make Yaad your only photo app.
+
+![Yaad's timeline, with drawn test pictures](docs/images/photos.png)
+
+Yaad is written in Rust with GTK 4 and libadwaita. It reads the photos in `~/Pictures`, or a folder
+you choose, and does not edit them. When you delete a photo it goes to Yaad's Trash, and after 30 days
+the file moves to the computer's own Trash.
+
+## What works
+
+- A timeline by year, month or day added, with similar photos stacked
+- Favourites, folders, albums, album groups, and smart albums that keep a search up to date
+- Search by date, season, colour or file name, even with a typing mistake
+- A photo view with zoom and the camera's details
+- Light and dark styles, and layouts for phones and tablets
+- Tags, captions and text from a [model you add yourself](docs/models.md). Yaad comes with none.
+
+It opens JPEG, PNG, WebP, GIF, TIFF and BMP files.
+
+## What's missing
+
+HEIC, RAW and HDR photos, videos, Live Photos, people and pets, places on a map, memories, clean-up,
+import, sharing, the editor and the locked album. You can't correct a photo's date or place yet either.
+
+If something breaks, please [open an issue](https://github.com/taara-apps/yaad/issues).
+
+## Build
+
+You need GTK 4.14, libadwaita 1.5 and Rust 1.95, or later versions of them.
+
+```sh
+sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev   # Ubuntu 24.04, Debian 13
+sudo dnf install gcc gtk4-devel libadwaita-devel                            # Fedora
+cargo run --release
+```
+
+The code is split into parts that work without each other; [docs/bricks.md](docs/bricks.md) says what
+each one does. Run `scripts/check.sh` before you send a change.
+
+## License
+
+GPL-3.0-or-later, see [COPYING](COPYING). The Lexend typeface is under the SIL Open Font License
+(`app/data/fonts/LICENSE-Lexend.txt`).

@@ -1,0 +1,307 @@
+//! Finds photos in folders and reads what the files say about themselves:
+//! size, date, place and camera. It changes nothing and remembers nothing.
+
+use std::fs::File;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Local, NaiveDateTime};
+use exif::{In, Tag, Value};
+
+/// The kinds of file Yaad can show.
+pub const EXTENSIONS: [&str; 8] = ["jpg", "jpeg", "png", "webp", "gif", "tif", "tiff", "bmp"];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub path: PathBuf,
+    pub size: u64,
+    /// When the file last changed, in Unix seconds.
+    pub modified: i64,
+    /// `2026-07-18 20:31:05`, as the camera's clock said it.
+    pub taken: String,
+    /// False when there was no date inside, and `taken` is the file's.
+    pub dated: bool,
+    /// As seen, after turning the photo upright.
+    pub width: u32,
+    pub height: u32,
+    /// Degrees north and east.
+    pub place: Option<(f64, f64)>,
+    pub camera: String,
+    /// `f/2.8, 1/60 s, ISO 200`
+    pub exposure: String,
+}
+
+pub fn is_photo(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// Every photo under a folder, and what couldn't be read, if anything. Hidden
+/// files and folders are left alone, and links are not followed. When there
+/// was trouble (a locked folder, a drive that isn't there), a photo that is
+/// not in the list may still exist.
+pub fn walk(root: &Path) -> (Vec<PathBuf>, Option<String>) {
+    let (mut found, mut trouble) = (Vec::new(), None);
+    let hidden = |e: &walkdir::DirEntry| {
+        e.depth() > 0 && e.file_name().to_string_lossy().starts_with('.')
+    };
+    for entry in walkdir::WalkDir::new(root)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|e| !hidden(e))
+    {
+        match entry {
+            Ok(e) if e.file_type().is_file() && is_photo(e.path()) => found.push(e.into_path()),
+            Ok(_) => {}
+            Err(e) => trouble = Some(e.to_string()),
+        }
+    }
+    (found, trouble)
+}
+
+/// A file's size and time of change: enough to tell whether it is new.
+pub fn stamp(path: &Path) -> Result<(u64, i64), String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64);
+    Ok((meta.len(), modified))
+}
+
+pub fn read(path: &Path) -> Result<Found, String> {
+    let (size, modified) = stamp(path)?;
+    let dims = imagesize::size(path).map_err(|e| e.to_string())?;
+    let (mut width, mut height) = (dims.width as u32, dims.height as u32);
+    if width == 0 || height == 0 {
+        return Err("the picture is empty".into());
+    }
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    // No EXIF is normal (screenshots, downloads), and so is EXIF with
+    // mistakes in it, which editors leave behind: what can be read counts.
+    let exif = exif::Reader::new()
+        .continue_on_error(true)
+        .read_from_container(&mut BufReader::new(file))
+        .or_else(|e| e.distill_partial_result(|_| {}))
+        .ok();
+    let exif = exif.as_ref();
+
+    let orientation = exif.and_then(|x| uint(x, Tag::Orientation)).unwrap_or(1);
+    if (5..=8).contains(&orientation) {
+        std::mem::swap(&mut width, &mut height);
+    }
+    let inside = exif.and_then(|x| {
+        [Tag::DateTimeOriginal, Tag::DateTimeDigitized]
+            .into_iter()
+            .find_map(|t| date(&text(x, t)?))
+    });
+    let dated = inside.is_some();
+    let taken = inside.unwrap_or_else(|| {
+        DateTime::from_timestamp(modified, 0)
+            .unwrap_or_default()
+            .with_timezone(&Local)
+            .naive_local()
+    });
+    Ok(Found {
+        path: path.to_owned(),
+        size,
+        modified,
+        taken: taken.format("%Y-%m-%d %H:%M:%S").to_string(),
+        dated,
+        width,
+        height,
+        place: exif.and_then(place),
+        camera: exif.map(camera).unwrap_or_default(),
+        exposure: exif.map(exposure).unwrap_or_default(),
+    })
+}
+
+fn date(s: &str) -> Option<NaiveDateTime> {
+    // Cameras whose clock was never set write zeros or blanks.
+    NaiveDateTime::parse_from_str(s.trim(), "%Y:%m:%d %H:%M:%S").ok()
+}
+
+fn uint(x: &exif::Exif, tag: Tag) -> Option<u32> {
+    x.get_field(tag, In::PRIMARY)?.value.get_uint(0)
+}
+
+fn text(x: &exif::Exif, tag: Tag) -> Option<String> {
+    match &x.get_field(tag, In::PRIMARY)?.value {
+        Value::Ascii(parts) => {
+            let s = String::from_utf8_lossy(parts.first()?);
+            let s = s.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+            (!s.is_empty()).then(|| s.to_owned())
+        }
+        _ => None,
+    }
+}
+
+fn rational(x: &exif::Exif, tag: Tag) -> Option<f64> {
+    match &x.get_field(tag, In::PRIMARY)?.value {
+        Value::Rational(v) => v.first().map(|r| r.to_f64()).filter(|v| v.is_finite()),
+        _ => None,
+    }
+}
+
+fn place(x: &exif::Exif) -> Option<(f64, f64)> {
+    let axis = |tag, side, minus: char, max: f64| {
+        let Value::Rational(v) = &x.get_field(tag, In::PRIMARY)?.value else {
+            return None;
+        };
+        let at = |i: usize| v.get(i).map_or(0.0, |r| r.to_f64());
+        let mut degrees = at(0) + at(1) / 60.0 + at(2) / 3600.0;
+        if text(x, side)?.to_uppercase().starts_with(minus) {
+            degrees = -degrees;
+        }
+        (degrees.is_finite() && degrees.abs() <= max).then_some(degrees)
+    };
+    let lat = axis(Tag::GPSLatitude, Tag::GPSLatitudeRef, 'S', 90.0)?;
+    let lon = axis(Tag::GPSLongitude, Tag::GPSLongitudeRef, 'W', 180.0)?;
+    // 0, 0 is what phones write when they don't know.
+    (lat != 0.0 || lon != 0.0).then_some((lat, lon))
+}
+
+fn camera(x: &exif::Exif) -> String {
+    let make = text(x, Tag::Make).unwrap_or_default();
+    let model = text(x, Tag::Model).unwrap_or_default();
+    // "Canon" + "Canon EOS R8" is one Canon too many.
+    let brand = make.split_whitespace().next().unwrap_or_default();
+    if model.to_lowercase().starts_with(&brand.to_lowercase()) {
+        model
+    } else {
+        format!("{make} {model}").trim().to_owned()
+    }
+}
+
+fn exposure(x: &exif::Exif) -> String {
+    let mut parts = Vec::new();
+    if let Some(f) = rational(x, Tag::FNumber).filter(|f| *f > 0.0) {
+        parts.push(format!("f/{}", (f * 10.0).round() / 10.0));
+    }
+    if let Some(t) = rational(x, Tag::ExposureTime).filter(|t| *t > 0.0) {
+        parts.push(if t < 0.5 {
+            format!("1/{} s", (1.0 / t).round())
+        } else {
+            format!("{} s", (t * 10.0).round() / 10.0)
+        });
+    }
+    if let Some(iso) = uint(x, Tag::PhotographicSensitivity).filter(|i| *i > 0) {
+        parts.push(format!("ISO {iso}"));
+    }
+    parts.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The smallest PNG header that says how big the picture is.
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        b.extend(w.to_be_bytes());
+        b.extend(h.to_be_bytes());
+        b.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+        b
+    }
+
+    #[test]
+    fn walks_past_hidden_and_other_files() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("trip")).unwrap();
+        std::fs::create_dir_all(d.path().join(".cache")).unwrap();
+        for f in ["a.JPG", "trip/b.png", ".cache/c.png", "notes.txt", ".d.png"] {
+            std::fs::write(d.path().join(f), b"x").unwrap();
+        }
+        let (found, trouble) = walk(d.path());
+        assert!(trouble.is_none());
+        let names: Vec<_> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a.JPG", "b.png"]);
+    }
+
+    #[test]
+    fn a_missing_folder_is_trouble_not_an_empty_library() {
+        assert!(walk(Path::new("/nowhere/at/all")).1.is_some());
+    }
+
+    #[test]
+    fn reads_a_picture_without_exif() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("shot.png");
+        std::fs::write(&p, png(640, 480)).unwrap();
+        let f = read(&p).unwrap();
+        assert_eq!((f.width, f.height, f.dated), (640, 480, false));
+        assert_eq!(f.taken.len(), 19);
+        std::fs::write(&p, b"not a picture").unwrap();
+        assert!(read(&p).is_err());
+    }
+
+    /// A JPEG of 30 × 20 with a turned camera's EXIF, and no picture.
+    fn jpeg(damage: bool) -> Vec<u8> {
+        use exif::{Field, Rational, experimental::Writer};
+        let ascii = |s: &str| Value::Ascii(vec![s.as_bytes().to_vec()]);
+        let r = |v: &[(u32, u32)]| {
+            Value::Rational(v.iter().map(|&(num, denom)| Rational { num, denom }).collect())
+        };
+        let fields: Vec<Field> = [
+            (Tag::Make, ascii("Canon")),
+            (Tag::Model, ascii("Canon EOS R8")),
+            (Tag::Orientation, Value::Short(vec![6])),
+            (Tag::DateTimeOriginal, ascii("2025:07:18 20:31:05")),
+            (Tag::FNumber, r(&[(28, 10)])),
+            (Tag::ExposureTime, r(&[(1, 250)])),
+            (Tag::PhotographicSensitivity, Value::Short(vec![200])),
+            (Tag::GPSLatitudeRef, ascii("N")),
+            (Tag::GPSLatitude, r(&[(45, 1), (30, 1), (0, 1)])),
+            (Tag::GPSLongitudeRef, ascii("W")),
+            (Tag::GPSLongitude, r(&[(75, 1), (42, 1), (0, 1)])),
+        ]
+        .into_iter()
+        .map(|(tag, value)| Field { tag, ifd_num: In::PRIMARY, value })
+        .collect();
+        let mut w = Writer::new();
+        fields.iter().for_each(|f| w.push_field(f));
+        let mut tiff = std::io::Cursor::new(Vec::new());
+        w.write(&mut tiff, false).unwrap();
+        let mut tiff = tiff.into_inner();
+        if damage {
+            // "There is another picture", past the end of the file.
+            let first = u32::from_be_bytes(tiff[4..8].try_into().unwrap()) as usize;
+            let count = u16::from_be_bytes(tiff[first..first + 2].try_into().unwrap()) as usize;
+            let next = first + 2 + 12 * count;
+            tiff[next..next + 4].copy_from_slice(&[0, 1, 0, 0]);
+        }
+        let mut b = vec![0xff, 0xd8, 0xff, 0xe1];
+        b.extend((tiff.len() as u16 + 8).to_be_bytes());
+        b.extend(b"Exif\0\0");
+        b.extend(tiff);
+        b.extend([0xff, 0xc0, 0, 11, 8, 0, 20, 0, 30, 1, 1, 0x11, 0, 0xff, 0xd9]);
+        b
+    }
+
+    #[test]
+    fn reads_what_the_camera_wrote() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.jpg");
+        for damage in [false, true] {
+            std::fs::write(&p, jpeg(damage)).unwrap();
+            let f = read(&p).unwrap();
+            assert_eq!((f.taken.as_str(), f.dated), ("2025-07-18 20:31:05", true));
+            assert_eq!((f.width, f.height), (20, 30));
+            assert_eq!(f.camera, "Canon EOS R8");
+            assert_eq!(f.exposure, "f/2.8, 1/250 s, ISO 200");
+            let (lat, lon) = f.place.unwrap();
+            assert!((lat - 45.5).abs() < 1e-9 && (lon + 75.7).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn unset_clocks_are_no_date() {
+        assert!(date("0000:00:00 00:00:00").is_none());
+        assert!(date("2026:07:18 20:31:05").is_some());
+    }
+}

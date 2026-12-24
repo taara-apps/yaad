@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["bricks/*", "cli", "app"]
+# `cargo build` alone makes the app and the command-line tool.
+default-members = ["app", "cli"]
+
+[workspace.package]
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/taara-apps/yaad"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

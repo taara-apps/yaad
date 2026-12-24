@@ -1,0 +1,416 @@
+//! Reads a search in everyday words: "Bruno at the beach in summer" becomes
+//! a person, a thing and a time. It knows no files and no database: the
+//! caller says which names exist and what is known of each photo.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Person,
+    Place,
+    Time,
+    Thing,
+    Colour,
+    Word,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Person => "Person",
+            Kind::Place => "Place",
+            Kind::Time => "Time",
+            Kind::Thing => "Thing",
+            Kind::Colour => "Colour",
+            Kind::Word => "Word",
+        }
+    }
+}
+
+/// One thing Yaad looked for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chip {
+    pub kind: Kind,
+    pub value: String,
+    /// Which words of the search it came from.
+    words: std::ops::Range<usize>,
+}
+
+/// The names this library knows.
+#[derive(Clone, Debug, Default)]
+pub struct Names {
+    pub people: Vec<String>,
+    pub places: Vec<String>,
+    pub things: Vec<String>,
+}
+
+/// What is known of one photo.
+#[derive(Clone, Debug, Default)]
+pub struct Facts<'a> {
+    pub year: i32,
+    pub month: u32,
+    pub people: &'a [String],
+    pub places: &'a [String],
+    pub things: &'a [String],
+    pub colours: &'a [String],
+    /// The caption, the text in the photo and the file's name.
+    pub words: &'a str,
+}
+
+const MONTHS: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December",
+];
+/// Seasons as in the north.
+const SEASONS: [(&str, &[&str], [u32; 3]); 4] = [
+    ("Winter", &["winter"], [12, 1, 2]),
+    ("Spring", &["spring"], [3, 4, 5]),
+    ("Summer", &["summer"], [6, 7, 8]),
+    ("Autumn", &["autumn", "fall"], [9, 10, 11]),
+];
+const COLOURS: [&str; 8] = ["Blue", "Red", "Yellow", "Green", "Orange", "Purple", "Pink", "Brown"];
+/// Things people ask for, and other words for them.
+const THINGS: [(&str, &[&str]); 30] = [
+    ("Dog", &["dog", "dogs", "puppy"]),
+    ("Cat", &["cat", "cats", "kitten"]),
+    ("Beach", &["beach", "seaside", "shore"]),
+    ("Sunset", &["sunset", "sunsets", "sunrise"]),
+    ("Water", &["water", "lake", "lakes", "sea", "ocean"]),
+    ("Snow", &["snow", "snowy"]),
+    ("Mountains", &["mountain", "mountains"]),
+    ("Forest", &["forest", "tree", "trees", "pine", "pines"]),
+    ("Food", &["food", "lunch", "dinner", "meal", "meals"]),
+    ("Coffee", &["coffee", "latte"]),
+    ("City", &["city", "street"]),
+    ("Night", &["night", "dark"]),
+    ("Flowers", &["flower", "flowers", "tulip", "tulips", "sunflower", "sunflowers"]),
+    ("Stars", &["star", "stars"]),
+    ("Receipt", &["receipt", "receipts", "bill", "bills"]),
+    ("Fireworks", &["firework", "fireworks"]),
+    ("Diwali", &["diwali"]),
+    ("Lamps", &["lamp", "lamps", "diya", "diyas"]),
+    ("Balloons", &["balloon", "balloons"]),
+    ("Desert", &["desert", "dune", "dunes", "sand"]),
+    ("Boat", &["boat", "boats"]),
+    ("Moon", &["moon"]),
+    ("Road", &["road", "roads"]),
+    ("Lighthouse", &["lighthouse"]),
+    ("Umbrella", &["umbrella"]),
+    ("Recipe", &["recipe", "recipes"]),
+    ("Screenshot", &["screenshot", "screenshots"]),
+    ("Mist", &["mist", "misty", "fog", "foggy"]),
+    ("Palace", &["palace"]),
+    ("Document", &["document", "documents"]),
+];
+const SMALL: [&str; 32] = [
+    "the", "a", "an", "at", "on", "in", "of", "my", "with", "and", "from", "photo", "photos",
+    "picture", "pictures", "something", "show", "me", "find", "for", "by", "to", "last", "this",
+    "near", "under", "over", "is", "are", "it", "our", "or",
+];
+
+/// Lower-case words. Letters of any script, digits, and dots inside a
+/// number ("25.71").
+fn split(text: &str) -> Vec<String> {
+    let text: Vec<char> = text.to_lowercase().chars().collect();
+    let digit = |i: Option<usize>| i.and_then(|i| text.get(i)).is_some_and(|c| c.is_numeric());
+    let mut words = vec![String::new()];
+    for (i, &c) in text.iter().enumerate() {
+        let point = c == '.' && digit(i.checked_sub(1)) && digit(Some(i + 1));
+        if c.is_alphanumeric() || is_mark(c) || point {
+            words.last_mut().expect("never empty").push(c);
+        } else {
+            words.push(String::new());
+        }
+    }
+    words.retain(|w| !w.is_empty());
+    words
+}
+
+/// Vowel signs in Indic scripts aren't letters to Rust, but belong to a word.
+fn is_mark(c: char) -> bool {
+    matches!(c, '\u{0300}'..='\u{036f}' | '\u{0900}'..='\u{0dff}')
+}
+
+/// How far apart two words are: letters missing, added, changed or swapped.
+fn far(a: &[char], b: &[char]) -> f64 {
+    let mut d = vec![vec![0.0f64; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() {
+        for j in 0..=b.len() {
+            d[i][j] = if i == 0 || j == 0 {
+                (i + j) as f64
+            } else {
+                let mut best = (d[i - 1][j] + 1.05)
+                    .min(d[i][j - 1] + 1.0)
+                    .min(d[i - 1][j - 1] + if a[i - 1] == b[j - 1] { 0.0 } else { 1.1 });
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    best = best.min(d[i - 2][j - 2] + 1.0);
+                }
+                best
+            };
+        }
+    }
+    d[a.len()][b.len()]
+}
+
+/// The nearest word, if one is near enough. `extra` makes these words come
+/// after others that are as near.
+fn near<'a>(word: &str, list: impl Iterator<Item = &'a str>, extra: f64) -> Option<(f64, &'a str)> {
+    let w: Vec<char> = word.chars().collect();
+    let limit = if w.len() < 4 { 1.0 } else if w.len() < 6 { 1.1 } else { 2.2 };
+    let mut best: Option<(f64, &str)> = None;
+    for v in list {
+        let c: Vec<char> = v.chars().collect();
+        // People get the first letter of a short word right.
+        if c.is_empty() || c.len().abs_diff(w.len()) > 2 || (w.len() < 6 && c[0] != w[0]) {
+            continue;
+        }
+        let x = far(&w, &c);
+        if x > limit + 1e-9 {
+            continue;
+        }
+        let x = x + extra;
+        if best.is_none_or(|b| x < b.0) {
+            best = Some((x, v));
+        }
+    }
+    best
+}
+
+/// The words of a text, in lower case.
+pub fn words(text: &str) -> Vec<String> {
+    split(text)
+}
+
+/// Fuzzy search: a word nobody knows becomes the nearest one that is known.
+/// "montain" becomes "mountain". `known` holds the words that captions, texts
+/// and file names use. Returns the text unchanged when nothing is wrong.
+pub fn mend(text: &str, names: &Names, known: &std::collections::HashSet<String>) -> String {
+    let named: Vec<String> =
+        [&names.people, &names.places, &names.things].into_iter().flatten().flat_map(|n| split(n)).collect();
+    let mut own: Vec<&str> = named.iter().map(String::as_str).collect();
+    own.extend(THINGS.iter().flat_map(|t| t.1).chain(SEASONS.iter().flat_map(|s| s.1)).copied());
+    let low: Vec<String> = MONTHS.iter().chain(&COLOURS).map(|w| w.to_lowercase()).collect();
+    own.extend(low.iter().map(String::as_str));
+    // In order, so that the same search always finds the same.
+    let mut said: Vec<&str> = known.iter().map(String::as_str).collect();
+    said.sort_unstable();
+
+    let mut out = String::new();
+    for part in text.split_inclusive(char::is_whitespace) {
+        let word = part.trim_end();
+        let l = word.to_lowercase();
+        let right = l.chars().count() < 3
+            || !l.chars().all(char::is_alphabetic)
+            || SMALL.contains(&l.as_str())
+            || own.contains(&l.as_str())
+            || known.contains(&l);
+        let better = if right {
+            None
+        } else {
+            let a = near(&l, own.iter().copied(), 0.0);
+            let b = near(&l, said.iter().copied(), 0.3);
+            let best = match (a, b) {
+                (Some(a), Some(b)) => Some(if b.0 < a.0 { b.1 } else { a.1 }),
+                (a, b) => a.or(b).map(|x| x.1),
+            };
+            // Or a word that is still being typed.
+            best.or_else(|| own.iter().chain(&said).copied().find(|v| v.starts_with(&l)))
+        };
+        out.push_str(better.unwrap_or(word));
+        out.push_str(&part[word.len()..]);
+    }
+    out
+}
+
+/// Is a name what somebody types, or nearly? For finding an album.
+pub fn alike(typed: &str, name: &str) -> bool {
+    let (t, n) = (typed.trim().to_lowercase(), name.to_lowercase());
+    let has = split(&n);
+    n.contains(&t)
+        || split(&t).iter().all(|w| {
+            has.iter().any(|v| v.starts_with(w.as_str())) || near(w, has.iter().map(String::as_str), 0.0).is_some()
+        })
+}
+
+/// What a search asks for, in the order it asks.
+pub fn read(text: &str, names: &Names) -> Vec<Chip> {
+    let words = split(text);
+    let mut used = vec![false; words.len()];
+    let mut chips: Vec<Chip> = Vec::new();
+    let mut take = |kind, value: &str, phrase: &str| {
+        let p = split(phrase);
+        if p.is_empty() || p.len() > words.len() {
+            return;
+        }
+        let at = (0..=words.len() - p.len())
+            .find(|&i| words[i..i + p.len()] == p[..] && !used[i..i + p.len()].contains(&true));
+        if let Some(i) = at {
+            used[i..i + p.len()].fill(true);
+            // "dog dogs" is one thing.
+            if !chips.iter().any(|c| c.kind == kind && c.value == value) {
+                chips.push(Chip { kind, value: value.into(), words: i..i + p.len() });
+            }
+        }
+    };
+    // Longer names first: "Gatineau Park" before "Gatineau".
+    for (kind, list) in [
+        (Kind::Person, &names.people),
+        (Kind::Place, &names.places),
+        (Kind::Thing, &names.things),
+    ] {
+        let mut list: Vec<&String> = list.iter().collect();
+        list.sort_by_key(|n| std::cmp::Reverse(n.len()));
+        for n in list {
+            take(kind, n, n);
+        }
+    }
+    for (name, other, _) in SEASONS {
+        other.iter().for_each(|w| take(Kind::Time, name, w));
+    }
+    for m in MONTHS {
+        take(Kind::Time, m, m);
+    }
+    for w in &words {
+        if w.len() == 4 && w.parse().is_ok_and(|y: i32| (1900..2100).contains(&y)) {
+            take(Kind::Time, w, w);
+        }
+    }
+    for (name, other) in THINGS {
+        // The library's own spelling, if it has this thing.
+        let name = names.things.iter().find(|t| t.eq_ignore_ascii_case(name)).map_or(name, |t| t);
+        other.iter().for_each(|w| take(Kind::Thing, name, w));
+    }
+    for c in COLOURS {
+        take(Kind::Colour, c, c);
+    }
+    for (i, w) in words.iter().enumerate() {
+        if !used[i] && !SMALL.contains(&w.as_str()) {
+            chips.push(Chip { kind: Kind::Word, value: w.clone(), words: i..i + 1 });
+        }
+    }
+    chips.sort_by_key(|c| c.words.start);
+    chips
+}
+
+/// Does a photo have this?
+pub fn matches(chip: &Chip, photo: &Facts) -> bool {
+    let has = |list: &[String]| list.iter().any(|x| x.eq_ignore_ascii_case(&chip.value));
+    match chip.kind {
+        Kind::Person => has(photo.people),
+        Kind::Place => has(photo.places),
+        Kind::Colour => has(photo.colours),
+        Kind::Time => {
+            if let Some(s) = SEASONS.iter().find(|s| s.0 == chip.value) {
+                s.2.contains(&photo.month)
+            } else if let Some(m) = MONTHS.iter().position(|m| *m == chip.value) {
+                photo.month as usize == m + 1
+            } else {
+                chip.value.parse() == Ok(photo.year)
+            }
+        }
+        // A caption or a file name can say it too, when no model did.
+        Kind::Thing => {
+            has(photo.things) || {
+                let said = split(photo.words);
+                THINGS
+                    .iter()
+                    .find(|t| t.0.eq_ignore_ascii_case(&chip.value))
+                    .is_some_and(|t| t.1.iter().any(|w| said.iter().any(|s| s == w)))
+            }
+        }
+        Kind::Word => photo.words.to_lowercase().contains(&chip.value),
+    }
+}
+
+/// The search without one of its chips, and without a small word that would
+/// be left hanging ("Bruno at the").
+pub fn without(text: &str, chip: &Chip) -> String {
+    let mut words = split(text);
+    if chip.words.end <= words.len() {
+        words.drain(chip.words.clone());
+    }
+    while words.last().is_some_and(|w| SMALL.contains(&w.as_str())) {
+        words.pop();
+    }
+    words.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names() -> Names {
+        Names {
+            people: vec!["Bruno".into(), "Asha".into()],
+            places: vec!["Gatineau".into(), "Gatineau Park".into()],
+            things: vec!["Golden Retriever".into(), "beach".into()],
+        }
+    }
+    fn say(q: &str) -> Vec<(Kind, String)> {
+        read(q, &names()).into_iter().map(|c| (c.kind, c.value)).collect()
+    }
+
+    #[test]
+    fn reads_everyday_words() {
+        assert_eq!(
+            say("Bruno at the seaside last summer"),
+            [
+                (Kind::Person, "Bruno".into()),
+                (Kind::Thing, "beach".into()),
+                (Kind::Time, "Summer".into())
+            ]
+        );
+        assert_eq!(say("gatineau park 2025"), [
+            (Kind::Place, "Gatineau Park".into()),
+            (Kind::Time, "2025".into())
+        ]);
+        assert_eq!(say("golden retriever"), [(Kind::Thing, "Golden Retriever".into())]);
+        assert_eq!(say("something yellow"), [(Kind::Colour, "Yellow".into())]);
+        assert_eq!(say("receipt 25.71"), [
+            (Kind::Thing, "Receipt".into()),
+            (Kind::Word, "25.71".into())
+        ]);
+        assert!(say("  the  ").is_empty());
+    }
+
+    #[test]
+    fn other_scripts_are_words() {
+        assert_eq!(say("दिवाली"), [(Kind::Word, "दिवाली".into())]);
+    }
+
+    #[test]
+    fn finds_photos() {
+        let q = |s: &str, f: &Facts| {
+            let c = read(s, &names());
+            !c.is_empty() && c.iter().all(|c| matches(c, f))
+        };
+        let things = ["Beach".to_owned()];
+        let f = Facts { year: 2026, month: 7, things: &things, words: "Kettle Lane 25.71 dog.jpg", ..Default::default() };
+        assert!(q("beach in summer", &f));
+        assert!(q("july 2026 kettle", &f));
+        assert!(q("a dog", &f), "a file name counts");
+        assert!(!q("beach in winter", &f));
+        assert!(!q("cat", &f));
+    }
+
+    #[test]
+    fn mends_words() {
+        let known = ["kettle".to_owned(), "lane".to_owned()].into();
+        let m = |t: &str| mend(t, &names(), &known);
+        assert_eq!(m("brunno at the beech"), "bruno at the beach");
+        assert_eq!(m("montain"), "mountain");
+        assert_eq!(m("ketle"), "kettle");
+        assert_eq!(m("rec"), "receipt", "still typing");
+        for right in ["Bruno at the beach", "kettle 25.71", "zzyzx", "दिवाली", "IMG_2041"] {
+            assert_eq!(m(right), right);
+        }
+        assert!(alike("alberta", "Alberta 2025") && alike("albrta", "Alberta 2025") && alike("", "x"));
+        assert!(!alike("diwali", "Alberta 2025"));
+    }
+
+    #[test]
+    fn drops_a_chip() {
+        let t = "Bruno at the beach";
+        let c = read(t, &names());
+        assert_eq!(without(t, &c[1]), "bruno");
+        assert_eq!(without(t, &c[0]), "at the beach");
+    }
+}

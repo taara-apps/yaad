@@ -1,0 +1,52 @@
+//! Yaad: keep your photos close. The app is the frame that holds the bricks
+//! (bricks/) together; docs/bricks.md says which does what.
+
+mod dialogs;
+mod grid;
+mod look;
+mod rows;
+mod settings;
+mod state;
+mod thumbs;
+mod ui;
+mod viewer;
+mod work;
+mod wrap;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::glib;
+
+pub const APP_ID: &str = "io.github.taara_apps.Yaad";
+
+fn main() -> glib::ExitCode {
+    glib::set_application_name("Yaad");
+    let app = adw::Application::builder().application_id(APP_ID).build();
+    let ui: Rc<RefCell<Option<Rc<ui::Ui>>>> = Rc::default();
+    app.connect_startup(|_| {
+        if let Some(d) = gtk::gdk::Display::default() {
+            look::dress(&d);
+        }
+    });
+    let open = ui.clone();
+    app.connect_activate(move |app| {
+        if let Some(w) = app.active_window() {
+            return w.present();
+        }
+        match ui::Ui::new(app) {
+            Ok(ui) => {
+                ui.window.present();
+                open.replace(Some(ui));
+            }
+            Err(e) => dialogs::cannot_start(app, &e),
+        }
+    });
+    app.connect_shutdown(move |_| {
+        if let Some(ui) = ui.take() {
+            ui.work.quit();
+        }
+    });
+    app.run()
+}

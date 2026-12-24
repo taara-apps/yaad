@@ -1,0 +1,27 @@
+# The bricks
+
+Yaad is built like Lego. Each brick does one job and knows nothing of the others. The app and the
+command-line tool put them together.
+
+| Brick | Job | Works alone |
+| --- | --- | --- |
+| `scan` | Finds photos; reads date, place, camera | `yaad-brick scan ~/Pictures` |
+| `thumb` | Small upright copies, and their cache | `yaad-brick thumb a.jpg 512 small.jpg` |
+| `library` | Remembers photos, favourites, albums, Trash, what was learned | SQLite file |
+| `query` | Understands a search | `yaad-brick query beach in summer` |
+| `tidy` | Colours, sharpness, likeness, without a model | `yaad-brick look a.jpg` |
+| `models` | Runs the models people add | `yaad-brick model try my-model a.jpg` |
+
+## Rules
+
+1. A brick never depends on another brick, nor on GTK. `scripts/check.sh` fails if one does.
+2. A brick takes and gives plain values. It has no settings, and shows nothing.
+3. If a brick can't do its job, the rest goes on: no models, no tags; no watcher, no new photos
+   until the next start.
+4. Photos are only ever read. Files leave the folder in one way: 30 days in Trash, then the
+   computer's own Trash.
+
+## A new brick
+
+Make `bricks/<name>` with its own tests, give it a command in `cli/src/main.rs`, and join it to the
+app in `app/src/work.rs` (background) or `app/src/ui.rs` (window).

@@ -1,0 +1,82 @@
+//! What the person chose, in one small JSON file.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use gtk::glib;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Settings {
+    pub folder: PathBuf,
+    /// `system`, `light` or `dark`.
+    pub style: String,
+    pub stack: bool,
+    pub watch: bool,
+    pub plugged: bool,
+    /// Which model does which job: `things`, `text`, `captions` → its id.
+    pub jobs: BTreeMap<String, String>,
+    /// Another app on this computer that has a model.
+    pub server: String,
+    pub server_model: String,
+    pub fuzzy: bool,
+    /// Newest in the library first, instead of newest photo.
+    pub by_added: bool,
+    pub recent: Vec<String>,
+    pub row: f64,
+    pub sidebar: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            folder: glib::user_special_dir(glib::UserDirectory::Pictures)
+                .unwrap_or_else(|| glib::home_dir().join("Pictures")),
+            style: "system".into(),
+            stack: true,
+            watch: true,
+            plugged: true,
+            jobs: BTreeMap::new(),
+            server: "http://localhost:11434".into(),
+            server_model: String::new(),
+            fuzzy: true,
+            by_added: false,
+            recent: Vec::new(),
+            row: 172.0,
+            sidebar: true,
+        }
+    }
+}
+
+fn file() -> PathBuf {
+    glib::user_config_dir().join("yaad/settings.json")
+}
+
+impl Settings {
+    pub fn load() -> Settings {
+        let Ok(text) = std::fs::read_to_string(file()) else {
+            return Settings::default();
+        };
+        serde_json::from_str(&text).unwrap_or_else(|e| {
+            // Kept, so a slip while editing by hand costs nothing.
+            let kept = file().with_extension("json.broken");
+            eprintln!("yaad: settings can't be read ({e}); kept as {}", kept.display());
+            let _ = std::fs::rename(file(), kept);
+            Settings::default()
+        })
+    }
+
+    pub fn save(&self) {
+        let write = || -> std::io::Result<()> {
+            let to = file();
+            std::fs::create_dir_all(to.parent().expect("in a folder"))?;
+            let part = to.with_extension("json.part");
+            std::fs::write(&part, serde_json::to_string_pretty(self)?)?;
+            std::fs::rename(part, to)
+        };
+        if let Err(e) = write() {
+            eprintln!("yaad: couldn't save the settings: {e}");
+        }
+    }
+}

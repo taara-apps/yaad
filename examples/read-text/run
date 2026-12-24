@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""A Yaad model that reads the text in photos with Tesseract.
+
+Needs python3 and `tesseract`. For more languages, install their Tesseract
+data and set LANGUAGES, for example "eng+hin+pan"."""
+import json
+import subprocess
+import sys
+
+LANGUAGES = "eng"
+# How sure Tesseract has to be of a word, 0 to 100. Photos are full of
+# shapes that look a little like letters.
+SURE = 60
+
+
+def read(path):
+    out = subprocess.run(
+        ["tesseract", path, "-", "-l", LANGUAGES, "--psm", "11", "tsv"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    lines = {}
+    for row in out.splitlines()[1:]:
+        c = row.split("\t")
+        if len(c) == 12 and float(c[10]) >= SURE and sum(x.isalnum() for x in c[11]) > 1:
+            lines.setdefault(tuple(c[1:5]), []).append(c[11])
+    text = "\n".join(" ".join(words) for words in lines.values())
+    # A word or two is usually a mistake.
+    return text if len(text) >= 8 else ""
+
+
+for line in sys.stdin:
+    ask = json.loads(line)
+    try:
+        answer = {"ok": True, "data": {"text": read(ask["arg"]["path"])}}
+    except FileNotFoundError:
+        answer = {"ok": False, "error": "Tesseract isn't installed."}
+    except Exception as e:
+        answer = {"ok": False, "error": str(e)}
+    print(json.dumps({"id": ask["id"], **answer}), flush=True)

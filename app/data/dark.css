@@ -1,0 +1,36 @@
+/* Taara, dark. The same names, in the same order, as light.css. */
+@define-color accent_bg_color #deddda;
+@define-color accent_fg_color #241f31;
+@define-color accent_color #deddda;
+@define-color window_bg_color #1c1c1e;
+@define-color window_fg_color #ffffff;
+@define-color view_bg_color #1c1c1e;
+@define-color view_fg_color #ffffff;
+@define-color headerbar_bg_color #1c1c1e;
+@define-color headerbar_fg_color #ffffff;
+@define-color sidebar_bg_color #242426;
+@define-color sidebar_fg_color #ffffff;
+@define-color card_bg_color #1c1c1e;
+@define-color card_fg_color #ffffff;
+@define-color dialog_bg_color #1c1c1e;
+@define-color dialog_fg_color #ffffff;
+@define-color popover_bg_color #1c1c1e;
+@define-color popover_fg_color #ffffff;
+@define-color destructive_bg_color #c01c28;
+@define-color destructive_color #ff453a;
+@define-color t_fill #2c2c2e;
+@define-color t_raised #2c2c2e;
+@define-color t_text2 #98989f;
+@define-color t_separator #38383a;
+@define-color t_edge #636366;
+@define-color t_hover alpha(#deddda, 0.10);
+@define-color t_tint alpha(#deddda, 0.28);
+@define-color t_knob #1c1c1e;
+@define-color t_inkline #2c2c30;
+@define-color t_scrim alpha(black, 0.55);
+
+/* Cards in a dialog are a step up from its page. */
+dialog .card { background-color: #2c2c2e; }
+dialog .segments, dialog button.text-button:not(.flat):not(.suggested-action):not(.destructive-action), dialog switch:not(:checked), dialog .keycap { background-color: #3a3a3c; }
+dialog .card > row:not(:first-child) { border-top-color: #48484a; }
+dialog .sub, dialog .dim { color: #a8a8ae; }
