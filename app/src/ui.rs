@@ -1020,6 +1020,9 @@ impl Ui {
         }
         if page == Page::CleanUp {
             self.work.measure();
+            // Whoever came here with Enter may press it once more: the
+            // keyboard must not be at the button that throws them all away.
+            self.grid.scroll.grab_focus();
         }
         self.draw();
         if page == Page::Search {

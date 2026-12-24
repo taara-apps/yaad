@@ -548,7 +548,8 @@ impl Grid {
         head.append(&words(title, "section"));
         head.append(&words(sub, "sub"));
         card.append(&head);
-        let row = gtk::Box::builder().spacing(12).css_classes(["row"]).build();
+        // The bar for moving it sideways needs a place of its own.
+        let row = gtk::Box::builder().spacing(12).margin_bottom(14).css_classes(["row"]).build();
         for Scrap { item, note, go } in scraps {
             let b = gtk::Box::builder().orientation(vertical).spacing(6).build();
             let photo = self.picture(Some(&item.key), (148.0 * item.shape.clamp(0.7, 2.4)) as i32, 148);
