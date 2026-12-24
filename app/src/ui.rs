@@ -1170,6 +1170,9 @@ impl Ui {
             ui.select(on && ui.can_select());
         });
         act("select-all", &["<Ctrl>a"], |ui| {
+            if ui.picked.borrow().is_none() && ui.can_select() && !ui.viewer.root.is_visible() {
+                ui.select(true);
+            }
             if ui.picked.borrow().is_some() {
                 let all = ui.shown().iter().map(|i| i.id()).collect();
                 ui.picked.replace(Some(all));
