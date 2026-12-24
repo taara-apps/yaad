@@ -271,7 +271,8 @@ impl Grid {
                 face.set_valign(gtk::Align::Center);
                 face.add_css_class("cover");
                 b.append(&face);
-                let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+                let text =
+                    gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).valign(gtk::Align::Center).build();
                 text.append(&words(kind, "kind"));
                 text.append(&words(title, "big"));
                 text.append(&words(sub, "sub"));
