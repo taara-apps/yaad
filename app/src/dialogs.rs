@@ -395,7 +395,7 @@ pub fn switch(name: &str, on: bool, f: impl Fn(bool) + 'static) -> gtk::Widget {
     s.upcast()
 }
 
-fn group(page: &gtk::Box, title: &str) -> gtk::ListBox {
+pub fn group(page: &gtk::Box, title: &str) -> gtk::ListBox {
     let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
     b.append(&words(title, "heading"));
     let list = card();
@@ -415,7 +415,8 @@ const TABS: [(&str, &str); 5] = [
 const MODELS: usize = 2;
 
 /// What people type for a setting that has another name.
-const ALSO: [(&str, &str); 10] = [
+const ALSO: [(&str, &str); 11] = [
+    ("People", "faces names persons family group recognition"),
     ("Check for Updates Automatically", "internet online network version"),
     ("Style", "dark mode light theme appearance colour color"),
     ("Watch for New Photos", "import folder"),
@@ -477,6 +478,7 @@ impl Prefs {
 
     fn show(self: &Rc<Self>) {
         self.ui.learned.borrow_mut().clear();
+        self.ui.fetching.take();
         clear(&self.page);
         let typed = self.find.text().trim().to_lowercase();
         for (n, b) in children(&self.tabs).iter().enumerate() {
@@ -663,6 +665,7 @@ pub fn preferences(ui: &Rc<Ui>) {
     }));
     d.connect_closed(move |_| {
         p.ui.learned.borrow_mut().clear();
+        p.ui.fetching.take();
         // The page holds what holds the page.
         clear(&p.page);
     });
@@ -742,6 +745,22 @@ fn fill_smart(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
     find.append(&row("Fuzzy Search", "Finds “montain” as “mountain”", Some(&s)));
 
     let learning = group(page, "Learning");
+    let last = ui.settings.borrow().jobs.get(crate::eyes::JOB).cloned();
+    let pair = last.as_deref().and_then(crate::eyes::Pair::of).or(crate::eyes::PAIRS.iter().find(|p| p.here()));
+    let people: gtk::Widget = match pair.filter(|p| p.here()) {
+        Some(p) => {
+            let me = ui.clone();
+            switch("People", last.is_some(), move |on| crate::people::choose(&me, on.then_some(p)))
+        }
+        None => {
+            let b = gtk::Button::builder().label("Set Up…").build();
+            named(&b, "Set up People");
+            let go = go.clone();
+            b.connect_clicked(move |_| go(MODELS, Some(PEOPLE)));
+            b.upcast()
+        }
+    };
+    learning.append(&row("People", "Groups faces so that you can name them. It happens on this computer.", Some(&people)));
     let change = gtk::Button::builder().label("Change…").build();
     let go = go.clone();
     change.connect_clicked(move |_| go(MODELS, None));
@@ -756,28 +775,31 @@ fn fill_smart(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
     learning.append(&row("Only When Plugged In", "Models read new photos when the charger is in", Some(&s)));
     let forget = gtk::Button::builder().label("Delete").css_classes(["danger"]).build();
     let me = ui.clone();
+    let faces = people.downcast::<gtk::Switch>().ok();
     forget.connect_clicked(move |b| {
         let ask = adw::AlertDialog::builder()
             .heading("Delete What Yaad Has Learned?")
-            .body("All tags, captions and text go, and the models are turned off. The models have to read every photo again to bring them back. Your photos stay.")
+            .body("All tags, captions and text go. So do all faces, and the names you gave to people. The models are turned off, and have to read every photo again. Your photos stay.")
             .build();
         ask.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
         ask.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
         ask.set_close_response("cancel");
-        let (me, button) = (me.clone(), b.clone());
+        let (me, button, faces) = (me.clone(), b.clone(), faces.clone());
         ask.connect_response(Some("delete"), move |_, _| {
             // Off first: otherwise they would start again at once.
             me.settings.borrow_mut().jobs.clear();
             me.settings.borrow().save();
             me.send_models();
             me.work.forget(None);
+            me.work.forget_faces();
+            faces.iter().for_each(|s| s.set_active(false));
             button.set_label("Deleted");
         });
         ask.present(Some(b));
     });
     learning.append(&row(
         "What Yaad Has Learned",
-        "Deletes tags, captions and text, and turns the models off. Your photos stay.",
+        "Deletes tags, captions, text, faces and names, and turns the models off. Your photos stay.",
         Some(forget.upcast_ref()),
     ));
 }
@@ -849,6 +871,8 @@ const JOBS: [(&str, &str, &str, Does); 3] = [
     ("text", "Text in Photos", "Reads receipts, notes and signs", Does::Text),
     ("captions", "Captions", "Describes each photo in a sentence", Does::Caption),
 ];
+/// The page of the networks that know faces.
+const PEOPLE: usize = JOBS.len();
 
 /// Every model that can be chosen.
 pub fn models(s: &Settings) -> Vec<Pack> {
@@ -864,12 +888,22 @@ fn fill_models(ui: &Rc<Ui>, page: &gtk::Box, job: Option<usize>, go: &Go) {
     let all = models(&ui.settings.borrow());
     match job {
         None => every_job(ui, page, &all, again),
+        Some(PEOPLE) => {
+            page.append(&to_all(again.clone()));
+            crate::people::fill(ui, page, move || again(Some(PEOPLE)));
+        }
         Some(job) => one_job(ui, page, &all, job, again),
     }
 }
 
 fn every_job(ui: &Rc<Ui>, page: &gtk::Box, all: &[Pack], again: impl Fn(Option<usize>) + Clone + 'static) {
     let list = group(page, "Model for Each Job");
+    let faces = gtk::Button::builder().label("Change…").build();
+    named(&faces, "Change People");
+    let go = again.clone();
+    faces.connect_clicked(move |_| go(Some(PEOPLE)));
+    let now = crate::people::chosen(ui);
+    list.append(&row("People", &format!("{now}. Finds faces and puts them in groups."), Some(faces.upcast_ref())));
     for (n, (key, name, about, _)) in JOBS.iter().enumerate() {
         let now = ui.settings.borrow().jobs.get(*key).and_then(|id| all.iter().find(|m| m.id == *id)).map_or("Off", |m| &m.name).to_owned();
         let change = gtk::Button::builder().label("Change…").build();
@@ -941,15 +975,18 @@ fn add_row(ui: &Rc<Ui>, again: impl Fn(Option<usize>) + Clone + 'static, job: Op
     row("Add a Model", "Choose the folder of a model that you trust", Some(add.upcast_ref()))
 }
 
-fn one_job(ui: &Rc<Ui>, page: &gtk::Box, all: &[Pack], job: usize, again: impl Fn(Option<usize>) + Clone + 'static) {
-    let (key, name, _, does) = JOBS[job];
+fn to_all(again: impl Fn(Option<usize>) + 'static) -> gtk::Button {
     let back = gtk::Box::builder().spacing(8).build();
     back.append(&gtk::Image::from_icon_name("yaad-back-symbolic"));
     back.append(&gtk::Label::new(Some("All Models")));
     let back = gtk::Button::builder().child(&back).css_classes(["flat"]).halign(gtk::Align::Start).build();
-    let go = again.clone();
-    back.connect_clicked(move |_| go(None));
-    page.append(&back);
+    back.connect_clicked(move |_| again(None));
+    back
+}
+
+fn one_job(ui: &Rc<Ui>, page: &gtk::Box, all: &[Pack], job: usize, again: impl Fn(Option<usize>) + Clone + 'static) {
+    let (key, name, _, does) = JOBS[job];
+    page.append(&to_all(again.clone()));
 
     let list = group(page, name);
     let now = ui.settings.borrow().jobs.get(key).cloned().filter(|id| all.iter().any(|m| m.id == *id));

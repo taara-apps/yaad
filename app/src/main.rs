@@ -2,9 +2,11 @@
 //! (bricks/) together; docs/bricks.md says which does what.
 
 mod dialogs;
+mod eyes;
 mod gentle;
 mod grid;
 mod look;
+mod people;
 mod photo;
 mod settings;
 mod state;

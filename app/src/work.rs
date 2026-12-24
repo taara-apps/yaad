@@ -14,6 +14,7 @@ use notify::Watcher;
 use yaad_library::{Library, New};
 use yaad_models::{Pack, Session};
 
+use crate::eyes::{self, Eyes};
 use crate::gentle;
 use crate::thumbs::SIZE;
 
@@ -41,12 +42,15 @@ enum Files {
 }
 
 enum Learn {
-    /// The models that are on, and whether to wait for the charger.
-    Models(Vec<Pack>, Limits),
+    /// The models that are on, what knows faces, and when to wait.
+    Models(Vec<Pack>, Option<Eyes>, Limits),
+    /// Somebody said who is who, or (`true`) how alike faces must be.
+    Group(bool),
     /// There may be new photos.
     Wake,
-    /// Forget what one model said, or all of them.
+    /// Forget what one model said, or all of them. Names of people stay.
     Forget(Option<String>),
+    ForgetFaces,
     Quit,
 }
 
@@ -87,8 +91,17 @@ impl Work {
         let _ = self.files.send(Files::Folder(folder.to_owned(), watch));
     }
 
-    pub fn models(&self, on: Vec<Pack>, limits: Limits) {
-        self.order(Learn::Models(on, limits));
+    pub fn models(&self, on: Vec<Pack>, eyes: Option<Eyes>, limits: Limits) {
+        self.order(Learn::Models(on, eyes, limits));
+    }
+
+    /// Put the faces in groups again; `anew`: from the beginning.
+    pub fn group(&self, anew: bool) {
+        self.order(Learn::Group(anew));
+    }
+
+    pub fn forget_faces(&self) {
+        self.order(Learn::ForgetFaces);
     }
 
     /// The system saves power, or no longer does.
@@ -386,6 +399,7 @@ impl Learner {
     }
 
     fn run(&mut self, orders: &Receiver<Learn>) {
+        let mut eyes = None;
         let (mut models, mut limits) = (Vec::new(), Limits { plugged: true, cool: true, threads: 1 });
         let mut waiting = false;
         loop {
@@ -399,11 +413,19 @@ impl Learner {
             if next.is_none() && !waiting {
                 return;
             }
+            let mut group = None;
             while let Some(o) = next {
                 match o {
                     Learn::Quit => return,
                     Learn::Wake => {}
-                    Learn::Models(on, l) => (models, limits) = (on, l),
+                    Learn::Models(on, e, l) => (models, eyes, limits) = (on, e, l),
+                    Learn::Group(anew) => group = Some(anew || group == Some(true)),
+                    Learn::ForgetFaces => {
+                        if let Err(e) = self.lib.forget_faces() {
+                            eprintln!("yaad: couldn't forget: {e}");
+                        }
+                        say(&self.tell, Event::Changed);
+                    }
                     Learn::Forget(m) => {
                         if let Err(e) = self.lib.forget(m.as_deref()) {
                             eprintln!("yaad: couldn't forget: {e}");
@@ -413,9 +435,21 @@ impl Learner {
                 }
                 next = orders.try_recv().ok();
             }
-            waiting = !models.is_empty() && later(limits.plugged);
+            // Somebody waits for this, and it's little work.
+            if let Some((anew, eyes)) = group.zip(eyes) {
+                self.group(&eyes, anew);
+            }
+            let any = !models.is_empty() || eyes.is_some();
+            waiting = any && later(limits.plugged);
             if waiting {
                 continue;
+            }
+            if let Some(eyes) = eyes {
+                let model = "People".to_owned();
+                if let Err(error) = self.faces(&eyes, limits) {
+                    say(&self.tell, Event::Trouble { model: model.clone(), error });
+                }
+                say(&self.tell, Event::Learning { model, left: 0 });
             }
             for m in &models {
                 if self.stop.load(Ordering::Relaxed) {
@@ -426,8 +460,74 @@ impl Learner {
                 }
                 say(&self.tell, Event::Learning { model: m.name.clone(), left: 0 });
             }
-            waiting = !models.is_empty() && later(limits.plugged);
+            waiting = any && later(limits.plugged);
         }
+    }
+
+    fn group(&mut self, eyes: &Eyes, anew: bool) {
+        if let Err(e) = eyes::group(&mut self.lib, eyes, anew) {
+            eprintln!("yaad: faces: {e}");
+        }
+        say(&self.tell, Event::Changed);
+    }
+
+    /// Is it time to stop? Waits first while the processor is too hot, and
+    /// then says so in `cooled`.
+    fn enough(&self, limits: Limits, cooled: &mut bool) -> bool {
+        if limits.cool && hot(false) {
+            say(&self.tell, Event::TooHot);
+            while hot(true) && !self.stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            *cooled = true;
+        }
+        self.stop.load(Ordering::Relaxed) || later(limits.plugged)
+    }
+
+    /// Look for faces in photos that weren't looked at yet.
+    fn faces(&mut self, eyes: &Eyes, limits: Limits) -> Result<(), String> {
+        let doubles = doubles(&self.lib).map_err(|e| e.to_string())?;
+        let mut new = self.lib.unseen(eyes.pair.id).map_err(|e| e.to_string())?;
+        new.retain(|p| !doubles.contains(&p.1));
+        if new.is_empty() {
+            return Ok(());
+        }
+        let mut open = eyes::Open::new(eyes.pair, limits.threads)?;
+        let (mut told, mut grouped, mut every) = (None::<Instant>, Instant::now(), 10);
+        let (mut cooled, mut failed, mut done) = (false, 0, 0);
+        for (n, (id, path, ..)) in new.iter().enumerate() {
+            if self.enough(limits, &mut cooled) {
+                break;
+            }
+            if std::mem::take(&mut cooled) || told.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+                say(&self.tell, Event::Learning { model: "People".into(), left: new.len() - n });
+                told = Some(Instant::now());
+            }
+            match open.look(Path::new(path)) {
+                Ok(found) => {
+                    (failed, done) = (0, done + 1);
+                    // The photo may have left the library meanwhile.
+                    let _ = self.lib.set_faces(*id, eyes.pair.id, &found);
+                }
+                Err(e) => {
+                    failed += 1;
+                    // One photo can be broken, but not so many.
+                    if failed == 20 {
+                        return Err(e);
+                    }
+                }
+            }
+            // The first people soon, and then less and less often.
+            if grouped.elapsed() > Duration::from_secs(every) {
+                self.group(eyes, false);
+                every = (every * 2).min(300);
+                grouped = Instant::now();
+            }
+        }
+        if done > 0 {
+            self.group(eyes, false);
+        }
+        Ok(())
     }
 
     /// Show a model the photos it hasn't seen.
@@ -440,14 +540,7 @@ impl Learner {
         let mut told = Instant::now();
         let mut cooled = false;
         for (n, (id, path, modified, shape)) in new.iter().enumerate() {
-            if limits.cool && hot(false) {
-                say(&self.tell, Event::TooHot);
-                while hot(true) && !self.stop.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_secs(1));
-                }
-                cooled = true;
-            }
-            if self.stop.load(Ordering::Relaxed) || later(limits.plugged) {
+            if self.enough(limits, &mut cooled) {
                 break;
             }
             if n == 0 || std::mem::take(&mut cooled) || told.elapsed() > Duration::from_secs(3) {

@@ -15,6 +15,9 @@ const WINDOW: u32 = 1600;
 
 /// Upright, and `size` pixels on the long side if there are as many.
 pub fn make(path: &Path, size: u32) -> Result<Pixels, String> {
+    if let Some(face) = crate::eyes::square(path, size) {
+        return face;
+    }
     if raw::is(path) { of_raw(path, size) } else { yaad_thumb::make(path, size) }
 }
 

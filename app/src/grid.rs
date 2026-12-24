@@ -9,7 +9,7 @@ use gtk::glib::BoxedAnyObject;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
-use crate::state::Item;
+use crate::state::{Item, Who};
 use crate::thumbs::{Key, Size, Slot, Thumbs};
 
 #[derive(Clone)]
@@ -47,6 +47,7 @@ pub enum Goal {
     Photo(i64),
     Folder(String),
     Album(i64),
+    Person(Who),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +59,12 @@ pub struct Cover {
     pub goal: Goal,
 }
 
+impl Cover {
+    fn round(&self) -> bool {
+        matches!(self.goal, Goal::Person(_))
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Line {
     Heading { title: String, sub: String, month: Option<(i32, u32)> },
@@ -65,7 +72,9 @@ pub enum Line {
     Group { name: String, sub: String },
     Photos { tiles: Vec<Tile>, height: i32, gap: i32 },
     Covers { covers: Vec<Cover>, width: i32, height: i32 },
-    Detail { key: Key, kind: String, title: String, sub: String, album: Option<i64> },
+    Detail { key: Key, kind: String, title: String, sub: String, edit: Option<Goal> },
+    /// Is somebody in these two faces the same?
+    Ask { faces: [Key; 2], name: String, ask: yaad_library::Ask },
     Space(i32),
 }
 
@@ -73,7 +82,8 @@ pub enum Line {
 pub enum Did {
     Photo(i64),
     Cover(Goal),
-    EditAlbum(i64),
+    Edit(Goal),
+    Answer(yaad_library::Ask, Option<bool>),
     EditGroup(String),
     /// Tab was pressed: on to what comes after the photos, or back.
     Leave(gtk::DirectionType),
@@ -302,6 +312,11 @@ impl Grid {
         if cut > 0 || !new.is_empty() {
             let top = self.scroll.vadjustment().value() < 1.0;
             self.store.splice(start as u32, cut as u32, &new);
+            // The list holds on to what it shows: what is new above that
+            // would be out of sight.
+            if top && start < 3 {
+                self.top();
+            }
         }
     }
 
@@ -411,7 +426,7 @@ impl Grid {
         let focus = self.view.root()?.focus()?;
         let built = self.built.borrow();
         let b = built.iter().find(|b| !b.pictures.is_empty() && focus.is_ancestor(&b.line))?;
-        Some((b.item.position() as usize, kids(&b.line).position(|k| k == focus)?))
+        Some((b.item.position() as usize, kids(&b.line).position(|k| k == focus || focus.is_ancestor(&k))?))
     }
 
     fn enter(&self) {
@@ -507,33 +522,51 @@ impl Grid {
             }
             Line::Covers { covers, width, height } => {
                 let b = page(gtk::Orientation::Horizontal, 24);
-                b.set_margin_bottom(24);
+                b.set_margin_bottom(if covers.iter().any(Cover::round) { 32 } else { 24 });
                 for c in covers {
                     b.append(&self.cover(c, *width, *height));
                 }
                 b.upcast()
             }
-            Line::Detail { key, kind, title, sub, album } => {
+            Line::Detail { key, kind, title, sub, edit } => {
                 let b = page(gtk::Orientation::Horizontal, 32);
                 b.set_margin_top(24);
                 b.set_margin_bottom(32);
                 let narrow = side < 24;
                 let face = self.picture(Some(key), if narrow { 96 } else { 176 }, if narrow { 96 } else { 176 });
                 face.set_valign(gtk::Align::Center);
-                face.add_css_class("cover");
+                face.add_css_class(if matches!(edit, Some(Goal::Person(_))) { "person" } else { "cover" });
                 b.append(&face);
                 let text =
                     gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).valign(gtk::Align::Center).build();
                 text.append(&words(kind, "kind"));
                 text.append(&words(title, "big"));
                 text.append(&words(sub, "sub"));
-                if let Some(id) = *album {
-                    let edit = gtk::Button::builder().label("Edit Album").halign(gtk::Align::Start).margin_top(16).build();
+                if let Some(goal) = edit.clone() {
+                    let name = match goal {
+                        Goal::Person(Who::New(_)) => "Add Name",
+                        Goal::Person(_) => "Edit Name",
+                        _ => "Edit Album",
+                    };
+                    let edit = gtk::Button::builder().label(name).halign(gtk::Align::Start).margin_top(16).build();
                     let me = self.clone();
-                    edit.connect_clicked(move |_| (me.did)(Did::EditAlbum(id)));
+                    edit.connect_clicked(move |_| (me.did)(Did::Edit(goal.clone())));
                     text.append(&edit);
                 }
                 b.append(&text);
+                b.upcast()
+            }
+            Line::Ask { faces, name, ask } => {
+                let b = page(gtk::Orientation::Vertical, 0);
+                b.set_margin_bottom(32);
+                let faces = [&faces[0], &faces[1]].map(|k| {
+                    let face = self.picture(Some(k), 64, 64);
+                    face.add_css_class("person");
+                    face.set_valign(gtk::Align::Center);
+                    face
+                });
+                let (me, ask) = (self.clone(), *ask);
+                b.append(&crate::people::question(faces, name, side < 24, move |said| (me.did)(Did::Answer(ask, said))));
                 b.upcast()
             }
         }
@@ -594,7 +627,50 @@ impl Grid {
         button
     }
 
-    fn cover(self: &Rc<Self>, c: &Cover, width: i32, height: i32) -> gtk::Button {
+    /// A round face, the name in the middle, and a way to say it.
+    fn person(self: &Rc<Self>, c: &Cover, who: Who, width: i32) -> gtk::Widget {
+        let side = width.min(208);
+        let face = self.picture(c.key.as_ref(), side, side);
+        face.add_css_class("person");
+        face.set_halign(gtk::Align::Center);
+        face.set_margin_bottom(if c.title.is_empty() { 4 } else { 8 });
+        let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).width_request(width).spacing(2).build();
+        b.append(&face);
+        let text = |to: &gtk::Box, text: &str, class: &str| {
+            let l = words(text, class);
+            l.set_xalign(0.5);
+            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            l.set_max_width_chars(1);
+            l.set_hexpand(true);
+            to.append(&l);
+        };
+        if !c.title.is_empty() {
+            text(&b, &c.title, "name");
+            text(&b, &c.sub, "sub");
+        }
+        let button = gtk::Button::builder().child(&b).hexpand(false).halign(gtk::Align::Start).css_classes(["tile", "album"]).build();
+        let me = self.clone();
+        button.connect_clicked(move |_| (me.did)(Did::Cover(Goal::Person(who))));
+        if !c.title.is_empty() {
+            crate::dialogs::named(&button, &format!("{}, {}", c.title, c.sub));
+            return button.upcast();
+        }
+        crate::dialogs::named(&button, &format!("Face with no name, {}", c.sub));
+        let all = gtk::Box::builder().orientation(gtk::Orientation::Vertical).width_request(width).build();
+        let add = gtk::Button::builder().label("Add Name").halign(gtk::Align::Center).css_classes(["pickone", "outline", "addname"]).build();
+        crate::dialogs::named(&add, "Name this person");
+        let me = self.clone();
+        add.connect_clicked(move |_| (me.did)(Did::Edit(Goal::Person(who))));
+        all.append(&button);
+        all.append(&add);
+        text(&all, &c.sub, "sub");
+        all.upcast()
+    }
+
+    fn cover(self: &Rc<Self>, c: &Cover, width: i32, height: i32) -> gtk::Widget {
+        if let Goal::Person(who) = c.goal {
+            return self.person(c, who, width);
+        }
         let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).width_request(width).build();
         let o = self.picture(c.key.as_ref(), width, height);
         o.add_css_class("cover");
@@ -611,7 +687,7 @@ impl Grid {
         let button = gtk::Button::builder().child(&b).hexpand(false).halign(gtk::Align::Start).css_classes(["tile", "album"]).build();
         let (me, goal) = (self.clone(), c.goal.clone());
         button.connect_clicked(move |_| (me.did)(Did::Cover(goal.clone())));
-        button
+        button.upcast()
     }
 }
 

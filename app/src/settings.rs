@@ -23,6 +23,10 @@ pub struct Settings {
     pub power: String,
     /// Which model does which job: `things`, `text`, `captions` → its id.
     pub jobs: BTreeMap<String, String>,
+    /// How alike two faces of one person must be, 0 to 100.
+    pub alike: f64,
+    /// The smallest face to show: `tiny`, `medium` or `large`.
+    pub face: String,
     /// Another app on this computer that has a model.
     pub server: String,
     pub server_model: String,
@@ -52,6 +56,8 @@ impl Default for Settings {
             cool: true,
             power: "auto".into(),
             jobs: BTreeMap::new(),
+            alike: 60.0,
+            face: "medium".into(),
             server: "http://localhost:11434".into(),
             server_model: String::new(),
             fuzzy: true,

@@ -25,6 +25,25 @@ None is started until you choose it for a job.
 
 `examples/read-text` is one to start from: it reads text with Tesseract.
 
+## People
+
+Finding and knowing faces takes two networks that work together, so it isn't one of the jobs above.
+The People page offers the download, and Preferences → Models → People has the choices:
+
+| | Download | Licence |
+| --- | --- | --- |
+| [YuNet](https://huggingface.co/opencv/face_detection_yunet) finds the faces | 0.2 MB | MIT |
+| [SFace](https://huggingface.co/opencv/face_recognition_sface) knows them apart. Quick on every computer | 39 MB | Apache 2.0 |
+| [AuraFace](https://huggingface.co/fal/AuraFace-v1) does the same. Larger and much slower | 261 MB | Apache 2.0 |
+
+Yaad asks huggingface.co for these files only, after you press the button, and checks the SHA-256 sum
+of each. They go to `~/.local/share/yaad/faces/`. Nothing about your photos is sent.
+
+Which faces belong together is a guess. When Yaad isn't sure, the People page asks. If a photo shows
+somebody else, open the person, select the photo and press "Not …": that face won't go back there.
+Faces, names and answers are in `~/.local/share/yaad/library.db`, and Smart Features → What Yaad Has
+Learned deletes all of them.
+
 ## Making one
 
 A folder with letters, digits, `-` and `_` in its name (at most 64), holding `model.json`:

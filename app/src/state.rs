@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use gtk::glib;
-use yaad_library::{Album, Photo};
+use yaad_library::{Album, Ask, Face, Library, Photo};
 use yaad_query::{Chip, Facts, Names};
 
 use crate::settings::Settings;
@@ -169,6 +169,8 @@ pub enum Page {
     Favourites,
     Things,
     Thing(String),
+    People,
+    Person(Who),
     /// Folders in the photo folder, from the top.
     Folder(Vec<String>),
     Albums,
@@ -176,6 +178,62 @@ pub enum Page {
     Trash,
     /// On phones: the way to everything else.
     Library,
+}
+
+/// A person with a name, or a group of faces that nobody has named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Who {
+    Named(i64),
+    New(i64),
+}
+
+impl Who {
+    pub fn of(f: &Face) -> Option<Who> {
+        f.person.map(Who::Named).or(f.group.map(Who::New))
+    }
+}
+
+pub struct Person {
+    pub who: Who,
+    /// Empty if nobody said it yet.
+    pub name: String,
+    /// In photos that are there and not in Trash.
+    pub faces: Vec<Face>,
+}
+
+impl Person {
+    /// The face to show for them: sharp and large, from a photo that is there.
+    pub fn best(&self) -> Option<&Face> {
+        best(&self.faces)
+    }
+}
+
+pub fn best(faces: &[Face]) -> Option<&Face> {
+    let worth = |f: &Face| f.sure + 2.0 * crate::eyes::size(&f.place).min(0.3);
+    faces.iter().max_by(|a, b| worth(a).total_cmp(&worth(b)))
+}
+
+/// All that the library says, read at one time.
+pub struct Read {
+    pub photos: Vec<Photo>,
+    pub albums: Vec<Album>,
+    pub groups: Vec<String>,
+    faces: Vec<Face>,
+    people: Vec<(i64, String)>,
+    asks: Vec<Ask>,
+}
+
+impl Read {
+    pub fn all(l: &Library) -> Result<Read, yaad_library::Error> {
+        Ok(Read {
+            photos: l.photos()?,
+            albums: l.albums()?,
+            groups: l.groups()?,
+            faces: l.faces()?,
+            people: l.people()?,
+            asks: l.asks()?,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -194,6 +252,9 @@ pub struct State {
     pub albums: Vec<Album>,
     pub groups: Vec<String>,
     pub names: Names,
+    /// Those with a name first, and those with many faces.
+    pub people: Vec<Person>,
+    pub asks: Vec<Ask>,
     /// Every word that captions, texts and file names use.
     pub words: HashSet<String>,
     /// Show one photo of each moment.
@@ -207,7 +268,9 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(photos: Vec<Photo>, albums: Vec<Album>, groups: Vec<String>, s: &Settings) -> State {
+    pub fn new(read: Read, s: &Settings) -> State {
+        let Read { photos, albums, groups, faces, people, asks } = read;
+        let people = persons(faces, people);
         // A photo that doesn't say where it's from is from where most are.
         let count = |south: bool| photos.iter().filter_map(|p| p.file.place).filter(|p| (p.0 < 0.0) == south).count();
         let south = count(true) > count(false);
@@ -234,7 +297,7 @@ impl State {
             .flat_map(|i| yaad_query::words(&i.words))
             .filter(|w| w.chars().count() > 2 && w.chars().all(char::is_alphabetic))
             .collect();
-        let mut me = State { items, at, albums, groups, names, words, folder: s.folder.clone(), stack: s.stack, ..State::default() };
+        let mut me = State { items, at, albums, groups, names, words, people, asks, folder: s.folder.clone(), stack: s.stack, ..State::default() };
         me.pile();
         me
     }
@@ -300,6 +363,29 @@ impl State {
             .collect()
     }
 
+    pub fn person(&self, who: Who) -> Option<&Person> {
+        self.people.iter().find(|p| p.who == who)
+    }
+
+    /// The photos somebody is in.
+    pub fn with(&self, p: &Person) -> HashSet<usize> {
+        p.faces.iter().filter_map(|f| self.at.get(&f.photo).copied()).collect()
+    }
+
+    /// The faces in a photo that are worth a name: those that are no
+    /// strangers far away.
+    pub fn faces(&self, i: &Item) -> Vec<Face> {
+        let ids: Vec<i64> = i.ids().collect();
+        let mut all: Vec<Face> = self.people.iter().flat_map(|p| &p.faces).filter(|f| ids.contains(&f.photo)).cloned().collect();
+        // The RAW and its JPEG show the same people.
+        all.sort_by_key(|f| (ids.iter().position(|id| *id == f.photo), (f.place[0] * 1e6) as i64));
+        let first = all.iter().find(|f| f.place[2] > 0.0).map(|f| f.photo);
+        let mut seen = HashSet::new();
+        all.retain(|f| f.place[2] == 0.0 || Some(f.photo) == first);
+        all.retain(|f| f.person.is_none_or(|p| seen.insert(p)));
+        all
+    }
+
     /// The folders a photo is in, from the photo folder down.
     pub fn folders(&self, i: &Item) -> Vec<String> {
         let path = std::path::Path::new(&i.photo.file.path);
@@ -330,6 +416,11 @@ impl State {
             Page::Photos => pick(&|_| true),
             Page::Favourites => pick(&|i| i.photo.favourite),
             Page::Thing(t) => pick(&|i| i.things.iter().any(|x| x.eq_ignore_ascii_case(t))),
+            Page::Person(who) => {
+                let mut at: Vec<usize> = self.person(*who).map(|p| self.with(p).into_iter().collect()).unwrap_or_default();
+                at.sort_unstable();
+                at.into_iter().map(|i| self.items[i].clone()).filter(|i| i.photo.trashed.is_none()).collect()
+            }
             Page::Album(a) => self.album(*a).map(|a| self.in_album(a)).unwrap_or_default(),
             Page::Trash => self.items.iter().filter(|i| i.photo.trashed.is_some()).cloned().collect(),
             Page::Search => {
@@ -337,9 +428,35 @@ impl State {
                 pick(&|i| i.has(&chips))
             }
             Page::Folder(at) => pick(&|i| self.folders(i) == *at),
-            Page::Things | Page::Library | Page::Albums => Vec::new(),
+            Page::Things | Page::People | Page::Library | Page::Albums => Vec::new(),
         }
     }
+}
+
+/// Sort the faces by who they are of.
+fn persons(faces: Vec<Face>, names: Vec<(i64, String)>) -> Vec<Person> {
+    let mut names: HashMap<i64, String> = names.into_iter().collect();
+    let mut all: HashMap<Who, Vec<Face>> = HashMap::new();
+    for f in faces {
+        if let Some(who) = Who::of(&f) {
+            all.entry(who).or_default().push(f);
+        }
+    }
+    let mut people: Vec<Person> = all
+        .into_iter()
+        .map(|(who, faces)| {
+            let name = if let Who::Named(p) = who { names.remove(&p).unwrap_or_default() } else { String::new() };
+            Person { who, name, faces }
+        })
+        .collect();
+    people.sort_by_cached_key(|p| {
+        let (new, id) = match p.who {
+            Who::Named(id) => (false, id),
+            Who::New(id) => (true, id),
+        };
+        (new, std::cmp::Reverse(p.faces.len()), id)
+    });
+    people
 }
 
 /// Is the date from the photo itself, or only when the file last changed?

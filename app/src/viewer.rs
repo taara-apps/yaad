@@ -649,6 +649,15 @@ impl Viewer {
             }
             b.append(&flow);
         }
+        if !self.bin.get() {
+            let b = section("People");
+            let flow = crate::people::chips(ui, &ui.state.borrow().faces(item));
+            let add = gtk::Button::builder().label("Add Person").css_classes(["tag", "flat", "outline"]).build();
+            let (to, id) = (ui.clone(), item.id());
+            add.connect_clicked(move |_| crate::people::in_photo(&to, id));
+            flow.add(&add);
+            b.append(&flow);
+        }
         // Albums it is in, and a way into more.
         let b = section(if self.bin.get() { "" } else { "Albums" });
         b.set_visible(!self.bin.get());

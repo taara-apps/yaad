@@ -32,6 +32,8 @@ when you empty it, the file moves to the computer's own Trash.
 - A photo view with zoom and the camera's details
 - A check for new versions, when you ask or once a day. It is off until you turn it on
 - Light and dark styles, and layouts for phones and tablets
+- People: Yaad groups the faces in your photos, and you give the names. It needs a download of 39 MB,
+  which starts when you ask for it. Faces and names stay on your computer
 - Tags, captions and text from a [model you add yourself](docs/models.md). Yaad comes with none.
   How much of the processor they use depends on your computer, and you can change it.
   They pause while the processor is hot
@@ -41,7 +43,7 @@ photo, and you can look at each of them.
 
 ## What's missing
 
-HDR photos, videos, Live Photos, people and pets, places on a map, memories, clean-up,
+HDR photos, videos, Live Photos, pets, places on a map, memories, clean-up,
 import, sharing, the editor and the locked album. Yaad tells you about a new version, but doesn't
 install it. You can't correct a photo's date or place yet either.
 

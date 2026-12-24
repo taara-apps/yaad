@@ -103,6 +103,11 @@ tooltip.background { border-radius: 9999px; background-color: @t_inkline; color:
 .phone .tile:not(.album), .phone .tile:not(.album) > overlay, .phone .picked .ring { border-radius: 0; }
 .cover, .tile .cover { border-radius: 16px; background-color: @t_fill; }
 .tile.album { border-radius: 16px; }
+.person, .tile .person { border-radius: 9999px; background-color: @t_fill; }
+.question { padding: 24px; border-radius: 24px; }
+button.addname { min-height: 40px; min-width: 96px; background-color: @t_fill; font-weight: 400; margin-top: 2px; margin-bottom: 4px; }
+.viewer .tag.chip { min-height: 36px; padding: 0 14px 0 4px; }
+.viewer .tag.who { background-color: alpha(white, 0.12); box-shadow: none; }
 .badge { margin: 6px; min-height: 24px; padding: 0 8px; border-radius: 9999px; background-color: alpha(black, 0.6); color: white; font-size: 12px; font-weight: 400; }
 .loved { margin: 6px; padding: 4px; border-radius: 9999px; background-color: alpha(black, 0.6); color: white; }
 .picked .ring { border-radius: 8px; border: 3px solid @accent_bg_color; box-shadow: inset 0 0 0 3px @view_bg_color; }

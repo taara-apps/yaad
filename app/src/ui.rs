@@ -12,7 +12,7 @@ use yaad_library::Library;
 
 use crate::grid::{Cover, Did, Goal, Grid, Line, Tile, words};
 use crate::settings::Settings;
-use crate::state::{Group, Item, MONTHS, Page, State, photos};
+use crate::state::{Group, Item, MONTHS, Page, Read, State, Who, photos};
 use crate::thumbs::Thumbs;
 use crate::viewer::Viewer;
 use crate::work::{Event, Limits, Work};
@@ -108,6 +108,10 @@ pub struct Ui {
     /// What the models are doing, for Preferences.
     pub learning: RefCell<String>,
     pub learned: RefCell<Vec<Listener>>,
+    /// What knows faces is being downloaded.
+    pub fetch: crate::people::Fetch,
+    /// For Preferences: the download has begun or ended.
+    pub fetching: RefCell<Option<Box<dyn Fn()>>>,
     memory: gio::MemoryMonitor,
     power: gio::PowerProfileMonitor,
     redraw: Cell<bool>,
@@ -357,6 +361,8 @@ impl Ui {
             learning: RefCell::default(),
             learned: RefCell::default(),
             undo: glib::WeakRef::new(),
+            fetch: Default::default(),
+            fetching: RefCell::default(),
             memory: gio::MemoryMonitor::dup_default(),
             power: gio::PowerProfileMonitor::get_default(),
             redraw: false.into(),
@@ -467,7 +473,7 @@ impl Ui {
     pub fn send_models(&self) {
         let s = self.settings.borrow();
         let on = crate::dialogs::models(&s).into_iter().filter(|m| s.jobs.values().any(|j| *j == m.id)).collect();
-        self.work.models(on, Limits { plugged: s.plugged, cool: s.cool, threads: s.threads() });
+        self.work.models(on, crate::eyes::Eyes::of(&s), Limits { plugged: s.plugged, cool: s.cool, threads: s.threads() });
     }
 
     fn heard(self: &Rc<Self>, e: Event) {
@@ -498,16 +504,45 @@ impl Ui {
             }
             Event::TooHot => self.learns("Waiting until the computer is cooler".into()),
             Event::Trouble { model, error } => {
-                self.say(&format!("{model} stopped: {error}"), None::<fn(&Rc<Ui>)>);
+                eprintln!("yaad: {model}: {error}");
+                let short: String = error.lines().next().unwrap_or_default().chars().take(90).collect();
+                self.say(&format!("{model} stopped: {short}"), None::<fn(&Rc<Ui>)>);
             }
         }
     }
 
-    fn learns(&self, now: String) {
+    /// The person whose page this is may have become somebody else.
+    fn nobody(self: &Rc<Self>) {
+        let Page::Person(who) = *self.page.borrow() else { return };
+        if self.state.borrow().person(who).is_none() {
+            let to = self.trail.borrow_mut().pop().unwrap_or(Page::People);
+            self.page.replace(to);
+            self.fresh.set(true);
+        }
+    }
+
+    /// These faces have another name now: so does the page that shows them.
+    pub fn instead(self: &Rc<Self>, old: Option<Who>, new: Option<Who>) {
+        if let Some((old, new)) = old.zip(new).filter(|(old, _)| *self.page.borrow() == Page::Person(*old)) {
+            debug_assert!(old != new || self.state.borrow().person(new).is_some());
+            self.page.replace(Page::Person(new));
+        }
+    }
+
+    pub fn fetched(&self) {
+        if let Some(f) = &*self.fetching.borrow() {
+            f();
+        }
+    }
+
+    fn learns(self: &Rc<Self>, now: String) {
         for f in self.learned.borrow().iter() {
             f(&now);
         }
         self.learning.replace(now);
+        if *self.page.borrow() == Page::People && self.state.borrow().people.is_empty() {
+            self.later();
+        }
     }
 
     /// Read the library again and show it.
@@ -515,11 +550,12 @@ impl Ui {
         let start = std::time::Instant::now();
         let read = {
             let lib = self.lib.borrow();
-            lib.photos().and_then(|p| Ok((p, lib.albums()?, lib.groups()?)))
+            Read::all(&lib)
         };
         match read {
-            Ok((p, a, g)) => {
-                self.state.replace(State::new(p, a, g, &self.settings.borrow()));
+            Ok(all) => {
+                self.state.replace(State::new(all, &self.settings.borrow()));
+                self.nobody();
                 self.viewer.refresh();
                 self.later();
             }
@@ -744,6 +780,7 @@ impl Ui {
             }
             Did::Cover(Goal::Thing(t)) => self.go(Page::Thing(t)),
             Did::Cover(Goal::Album(a)) => self.go(Page::Album(a)),
+            Did::Cover(Goal::Person(who)) => self.go(Page::Person(who)),
             Did::Cover(Goal::Folder(f)) => {
                 let Page::Folder(mut at) = self.page.borrow().clone() else { return };
                 at.push(f);
@@ -774,7 +811,13 @@ impl Ui {
                 };
                 stops.iter().any(|w| w.is_mapped() && w.child_focus(way));
             }
-            Did::EditAlbum(id) => crate::dialogs::album(self, Some(id), Vec::new()),
+            Did::Edit(Goal::Album(id)) => crate::dialogs::album(self, Some(id), Vec::new()),
+            Did::Edit(Goal::Person(who)) => {
+                let faces = self.state.borrow().person(who).map(|p| p.faces.clone()).unwrap_or_default();
+                crate::people::ask_who(self, faces);
+            }
+            Did::Edit(_) => {}
+            Did::Answer(ask, said) => crate::people::answer(self, ask, said),
             Did::EditGroup(name) => crate::dialogs::group_name(self, Some(name)),
         }
     }
@@ -845,7 +888,7 @@ impl Ui {
         }
         let mut trail = self.trail.borrow_mut();
         match &page {
-            Page::Thing(_) => trail.push(old),
+            Page::Thing(_) | Page::Person(_) => trail.push(old),
             Page::Folder(at) if !at.is_empty() => {
                 trail.clear();
                 if self.room.get() == Room::Phone {
@@ -1173,7 +1216,7 @@ impl Ui {
         let page = self.page.borrow();
         let grid = match *page {
             Page::Photos => self.group.get() == Group::All,
-            Page::Search | Page::Favourites | Page::Trash | Page::Album(_) | Page::Thing(_) | Page::Folder(_) => true,
+            Page::Search | Page::Favourites | Page::Trash | Page::Album(_) | Page::Thing(_) | Page::Person(_) | Page::Folder(_) => true,
             _ => false,
         };
         grid && !self.shown().is_empty()
@@ -1276,7 +1319,7 @@ impl Ui {
         self.big.set_text(&title);
         self.big_sub.set_text(&sub);
         self.big_sub.set_visible(!sub.is_empty());
-        self.big_box.set_visible(phone && !picking && !matches!(page, Page::Album(_) | Page::Thing(_)));
+        self.big_box.set_visible(phone && !picking && !matches!(page, Page::Album(_) | Page::Thing(_) | Page::Person(_)));
         self.window.set_title(Some(&format!("{title} – Yaad")));
         let kids = |b: &gtk::Box| {
             let mut all = Vec::new();
@@ -1333,6 +1376,14 @@ impl Ui {
                 let n = state.albums.len();
                 ("Albums".into(), format!("{n} {}", if n == 1 { "album" } else { "albums" }))
             }
+            Page::People => {
+                let n = crate::people::covers(&state).len();
+                ("People".into(), if n == 0 { String::new() } else { format!("{n} {}", if n == 1 { "person" } else { "people" }) })
+            }
+            Page::Person(who) => {
+                let name = state.person(*who).map(|p| p.name.clone()).filter(|n| !n.is_empty());
+                (name.unwrap_or_else(|| "No Name Yet".into()), n())
+            }
             Page::Thing(t) => (t.clone(), n()),
             Page::Album(a) => (state.album(*a).map(|a| a.name.clone()).unwrap_or_default(), n()),
             Page::Trash => ("Trash".into(), n()),
@@ -1356,10 +1407,12 @@ impl Ui {
                 ("Folders".to_owned(), "yaad-album-symbolic", Page::Folder(Vec::new()), 0),
             ],
         )];
+        let mut explore = vec![("People".to_owned(), "yaad-people-symbolic", Page::People, crate::people::covers(&s).len())];
         // Only there when a model has said something.
         if self.has_labels() {
-            all.push(("Explore", vec![("Things and Text".to_owned(), "yaad-text-symbolic", Page::Things, 0)]));
+            explore.push(("Things and Text".to_owned(), "yaad-text-symbolic", Page::Things, 0));
         }
+        all.push(("Explore", explore));
         all.push(("Albums", vec![("All Albums".to_owned(), "yaad-library-symbolic", Page::Albums, s.albums.len())]));
         all.push(("Tidy", vec![("Trash".to_owned(), "yaad-trash-symbolic", Page::Trash, s.items.len() - live)]));
         all
@@ -1508,8 +1561,9 @@ impl Ui {
                 .margin_top(9)
                 .build();
             to.append(&b);
+            items.insert(1, ("People", "yaad-people-symbolic", Page::People));
             if self.has_labels() {
-                items.insert(1, ("Things", "yaad-text-symbolic", Page::Things));
+                items.insert(2, ("Things", "yaad-text-symbolic", Page::Things));
             }
         } else {
             items.push(("Library", "yaad-library-symbolic", Page::Library));
@@ -1722,6 +1776,7 @@ impl Ui {
         self.action_bar(&page);
         let covers = match &page {
             Page::Things => true,
+            Page::People => !crate::people::covers(&self.state.borrow()).is_empty(),
             Page::Albums => !self.state.borrow().albums.is_empty() || !self.state.borrow().groups.is_empty(),
             Page::Folder(at) => !self.state.borrow().below(at).is_empty(),
             _ => false,
@@ -1835,6 +1890,12 @@ impl Ui {
                     self.covers(&mut lines, covers.collect(), inner, 140, 1.0);
                 }
             }
+            Page::People => {
+                lines.push(Line::Space(24));
+                let state = self.state.borrow();
+                lines.extend(crate::people::ask(&state));
+                self.covers(&mut lines, crate::people::covers(&state), inner, 160, 1.0);
+            }
             Page::Folder(at) => {
                 lines.push(Line::Space(16));
                 let below = self.state.borrow().below(at);
@@ -1867,25 +1928,28 @@ impl Ui {
                     lines.push(Line::Space(8));
                 }
             }
-            Page::Album(_) | Page::Thing(_) => {
+            Page::Album(_) | Page::Thing(_) | Page::Person(_) => {
                 let state = self.state.borrow();
                 let album = if let Page::Album(a) = &page { state.album(*a) } else { None };
                 let kind = match album {
                     Some(a) if a.query.is_some() => "Smart album".to_owned(),
                     Some(a) if !a.group.is_empty() => format!("Album in {}", a.group),
                     Some(_) => "Album".into(),
+                    None if matches!(page, Page::Person(_)) => "Person".into(),
                     None => "Thing".into(),
                 };
+                let who = if let Page::Person(who) = page { Some(who) } else { None };
+                let face = who.and_then(|w| state.person(w)).and_then(|p| crate::people::key(&state, p.best()?));
                 let mut sub = photos(shown.len());
                 if let Some(q) = album.and_then(|a| a.query.as_ref()) {
                     sub = format!("Finds “{q}” · {sub}");
                 }
                 lines.push(Line::Detail {
-                    key: best(&shown).key.clone(),
+                    key: face.unwrap_or_else(|| best(&shown).key.clone()),
                     kind,
                     title: self.titles(&page).0,
                     sub,
-                    album: album.map(|a| a.id),
+                    edit: who.map(Goal::Person).or(album.map(|a| Goal::Album(a.id))),
                 });
                 drop(state);
                 self.wall(&mut lines, &shown, inner, &[]);
@@ -2052,6 +2116,14 @@ impl Ui {
             }
         });
         let state = self.state.borrow();
+        if let Page::Person(Who::Named(p)) = *page {
+            let name = state.person(Who::Named(p)).map(|p| p.name.clone()).unwrap_or_default();
+            button(make(&format!("Not {name}"), "yaad-close-symbolic", "fill"), |ui, ids| {
+                let Page::Person(Who::Named(p)) = *ui.page.borrow() else { return };
+                ui.select(false);
+                crate::people::not_in(ui, ids, p);
+            });
+        }
         let inside = match page {
             Page::Album(a) => state.album(*a).filter(|a| a.query.is_none()).map(|a| a.id),
             _ => None,
@@ -2074,6 +2146,13 @@ impl Ui {
     fn empty(self: &Rc<Self>, page: &Page) {
         if *page == Page::Search {
             return self.search_ideas();
+        }
+        if *page == Page::People && !self.state.borrow().items.is_empty() {
+            let b = crate::people::empty(self);
+            for (side, set) in [(96, gtk::Box::set_margin_top as fn(&_, _)), (16, gtk::Box::set_margin_start), (16, gtk::Box::set_margin_end)] {
+                set(&b, side);
+            }
+            return self.note.append(&adw::Clamp::builder().maximum_size(400).child(&b).build());
         }
         let folder = self.settings.borrow().folder.clone();
         let trouble = self.trouble.borrow().clone();
@@ -2183,6 +2262,9 @@ impl Ui {
             list.connect_row_activated(move |_, r| me.search(&recent[r.index() as usize]));
             b.append(&list);
             page.append(&b);
+        }
+        if let Some(row) = crate::people::faces_row(self) {
+            page.append(&row);
         }
         // Only ideas that find something here.
         let state = self.state.borrow();
