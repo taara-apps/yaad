@@ -8,7 +8,7 @@
 
 mod group;
 
-pub use group::{Known, group, unit};
+pub use group::{Known, group, maybe, unit};
 
 /// The width and height of a face that was cut out.
 pub const CUT: usize = 112;
@@ -115,6 +115,23 @@ impl Sheet {
         }
         Ok(once(all))
     }
+}
+
+/// What a network says: each output, with its name.
+pub type Said = Vec<(String, Vec<f32>)>;
+
+/// All the faces in a photo, in pixels of the first picture. The others are
+/// smaller ones of the same photo: a large face is easier to see in those.
+/// `run` gives YuNet an input and its shape.
+pub fn find(sizes: &[Picture], mut run: impl FnMut([usize; 4], Vec<f32>) -> Result<Said, String>) -> Result<Vec<Face>, String> {
+    let mut all = Vec::new();
+    for p in sizes {
+        let sheet = Sheet::of(*p);
+        let out = run([1, 3, sheet.height, sheet.width], sheet.numbers(*p))?;
+        let faces = sheet.faces(|name| out.iter().find(|o| o.0 == name).map(|o| &o.1[..]))?;
+        all.extend(faces.iter().map(|f| f.scaled(sizes[0].width as f32 / p.width as f32)));
+    }
+    Ok(once(all))
 }
 
 impl Face {

@@ -84,3 +84,15 @@ fn runs_an_onnx_file() {
         assert_eq!(s.look(&p, SOON, &GO).unwrap().tags, [tag]);
     }
 }
+
+#[cfg(feature = "onnx")]
+#[test]
+fn a_network_reads_pictures_of_any_size() {
+    let file = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/mostly")).unwrap();
+    let file = file.map(|f| f.unwrap().path()).find(|f| f.extension().is_some_and(|e| e == "onnx")).unwrap();
+    let mut n = crate::Net::any_size(&file, 1).unwrap();
+    for (h, w) in [(8, 8), (24, 40)] {
+        let out = n.run([1, 3, h, w], vec![0.5; 3 * h * w]).unwrap();
+        assert_eq!(out[0].1.len(), 3);
+    }
+}

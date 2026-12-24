@@ -33,12 +33,21 @@ enum Plan {
 impl Net {
     /// `threads` is how many parts of the processor it may use.
     pub fn open(file: &Path, threads: usize) -> Result<Net, String> {
+        Net::with(file, threads, false)
+    }
+
+    /// For pictures of any size, even if the file says there is only one.
+    pub fn any_size(file: &Path, threads: usize) -> Result<Net, String> {
+        Net::with(file, threads, true)
+    }
+
+    fn with(file: &Path, threads: usize, any: bool) -> Result<Net, String> {
         if !file.is_file() {
             return Err(format!("{} isn't there", file.display()));
         }
         let mut plan = Plan::Tract(None);
         if let Some((env, name)) = runtime() {
-            match runtime_plan(env, file, threads) {
+            match runtime_plan(env, file, threads, any) {
                 Ok(s) => plan = Plan::Runtime(s),
                 Err(e) => eprintln!("yaad: {name} can't use {}: {e}", file.display()),
             }
@@ -91,15 +100,37 @@ fn ask_tract(
     names.zip(&out).map(|(n, t)| Ok((n.to_owned(), t.to_plain_array_view::<f32>()?.iter().copied().collect()))).collect()
 }
 
-fn runtime_plan(env: &Environment, file: &Path, threads: usize) -> Result<ort::session::Session, String> {
+fn runtime_plan(env: &Environment, file: &Path, threads: usize, any: bool) -> Result<ort::session::Session, String> {
+    let open = any.then(|| any_size(file)).transpose()?;
     // Spinning: a thread that waits by running in circles.
     let make = || {
-        ort::session::Session::builder(env)?
-            .with_intra_threads(threads.max(1))?
-            .with_intra_op_spinning(false)?
-            .commit_from_file(file)
+        let mut b = ort::session::Session::builder(env)?.with_intra_threads(threads.max(1))?.with_intra_op_spinning(false)?;
+        match &open {
+            Some(bytes) => b.commit_from_memory(bytes),
+            None => b.commit_from_file(file),
+        }
     };
     make().map_err(|e: ort::Error| e.to_string())
+}
+
+/// The network without the height and width that are written in it.
+fn any_size(file: &Path) -> Result<Vec<u8>, String> {
+    use prost::Message;
+    use tract_onnx::pb::{ModelProto, tensor_shape_proto::dimension::Value, type_proto};
+    let mut m = ModelProto::decode(&*std::fs::read(file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let g = m.graph.as_mut().ok_or("There is no network in it.")?;
+    g.value_info.clear();
+    let shapes = |v: &mut [tract_onnx::pb::ValueInfoProto], from: usize| {
+        for v in v {
+            let Some(type_proto::Value::TensorType(t)) = v.r#type.as_mut().and_then(|t| t.value.as_mut()) else { continue };
+            for (i, d) in t.shape.iter_mut().flat_map(|s| &mut s.dim).enumerate().skip(from) {
+                d.value = Some(Value::DimParam(format!("{}_{i}", v.name)));
+            }
+        }
+    };
+    shapes(&mut g.input, 2);
+    shapes(&mut g.output, 0);
+    Ok(m.encode_to_vec())
 }
 
 /// ONNX Runtime and its file's name, if this computer has it and it's not too

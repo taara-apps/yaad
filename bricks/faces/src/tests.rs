@@ -82,7 +82,7 @@ fn near(angle: f32) -> Vec<f32> {
 fn the_same_person_is_one_group() {
     let faces = [near(0.0), near(0.1), near(1.4), near(1.5), near(0.05)];
     let known = |photos: [i64; 5], people: [Option<i64>; 5]| {
-        let k: Vec<Known> = (0..5).map(|i| Known { photo: photos[i], numbers: &faces[i], person: people[i] }).collect();
+        let k: Vec<Known> = (0..5).map(|i| Known { photo: photos[i], numbers: &faces[i], person: people[i], ..Known::default() }).collect();
         group(&k, 0.9)
     };
     let g = known([1, 2, 3, 4, 5], [None; 5]);
@@ -100,7 +100,44 @@ fn the_same_person_is_one_group() {
 #[test]
 fn a_chain_is_not_a_person() {
     let faces: Vec<_> = (0..12).map(|i| near(i as f32 * 0.25)).collect();
-    let k: Vec<Known> = faces.iter().enumerate().map(|(i, n)| Known { photo: i as i64, numbers: n, person: None }).collect();
+    let k: Vec<Known> = faces.iter().enumerate().map(|(i, n)| Known { photo: i as i64, numbers: n, ..Known::default() }).collect();
     let g = group(&k, 0.9);
     assert!(g[0] != g[11] && g.iter().collect::<std::collections::HashSet<_>>().len() > 3);
+}
+
+#[test]
+fn what_was_said_is_kept_in_mind() {
+    let faces = [near(0.0), near(0.02), near(0.3), near(0.32)];
+    let not = [7];
+    let k = |i: usize, person, not| Known { photo: i as i64, numbers: &faces[i], person, not, before: None };
+    // Alike, but somebody said that it isn't.
+    let g = group(&[k(0, Some(7), &[]), k(1, None, &not)], 0.9);
+    assert_ne!(g[0], g[1]);
+    // Not alike enough: worth a question, unless it was answered.
+    let some = [k(0, Some(7), &[]), k(2, None, &[]), k(3, None, &[])];
+    let g = group(&some, 0.97);
+    assert!(g[0] != g[1] && g[1] == g[2]);
+    let ask = maybe(&some, &g, 0.9);
+    assert_eq!((ask.len(), ask[0].0, ask[0].1), (1, g[1], 7));
+    assert!(maybe(&some, &g, 0.96).is_empty());
+    let some = [k(0, Some(7), &[]), k(2, None, &not)];
+    assert!(maybe(&some, &group(&some, 0.97), 0.9).is_empty());
+}
+
+#[test]
+fn new_faces_join_old_groups() {
+    let faces = [near(0.0), near(0.4), near(0.2), near(1.5)];
+    let k: Vec<Known> = (0..4)
+        .map(|i| Known { photo: i as i64, numbers: &faces[i], before: (i < 2).then_some(5), ..Known::default() })
+        .collect();
+    let g = group(&k, 0.95);
+    assert!(g[0] == g[1] && g[1] == g[2] && g[2] != g[3], "{g:?}");
+}
+
+#[test]
+fn a_person_in_very_many_photos_is_one_group() {
+    let faces: Vec<_> = (0..600).map(|i| near((i % 2) as f32 * 0.3 + i as f32 * 1e-5)).collect();
+    let k: Vec<Known> = faces.iter().enumerate().map(|(i, n)| Known { photo: i as i64, numbers: n, ..Known::default() }).collect();
+    let g = group(&k, 0.9);
+    assert!(g.iter().all(|x| *x == g[0]));
 }

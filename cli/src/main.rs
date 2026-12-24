@@ -146,8 +146,8 @@ fn run(args: &[&str]) -> Result<(), String> {
 
 /// Prints a line for each face: the person's number, the photo, where it is.
 fn faces(yunet: &str, net: &str, limit: f32, photos: &[&str]) -> Result<(), String> {
-    use yaad_faces::{Known, Picture, Sheet};
-    let mut find = yaad_models::Net::open(Path::new(yunet), threads())?;
+    use yaad_faces::{Known, Picture};
+    let mut find = yaad_models::Net::any_size(Path::new(yunet), threads())?;
     let mut found = Vec::new();
     for (n, photo) in photos.iter().enumerate() {
         let img = match make(photo, 1280) {
@@ -159,16 +159,10 @@ fn faces(yunet: &str, net: &str, limit: f32, photos: &[&str]) -> Result<(), Stri
         };
         // Large faces are easier to see in a small picture.
         let small = yaad_thumb::fit(img.clone(), 640);
-        let mut all = Vec::new();
-        for i in [&img, &small] {
-            let p = Picture { rgb: i.as_raw(), width: i.width() as usize, height: i.height() as usize };
-            let sheet = Sheet::of(p);
-            let out = find.run([1, 3, sheet.height, sheet.width], sheet.numbers(p))?;
-            let faces = sheet.faces(|name| out.iter().find(|o| o.0 == name).map(|o| &o.1[..]))?;
-            all.extend(faces.iter().map(|f| f.scaled(img.width() as f32 / i.width() as f32)));
-        }
         let p = Picture { rgb: img.as_raw(), width: img.width() as usize, height: img.height() as usize };
-        found.extend(yaad_faces::once(all).into_iter().map(|f| (n, yaad_faces::cut(p, &f.points), f)));
+        let s = Picture { rgb: small.as_raw(), width: small.width() as usize, height: small.height() as usize };
+        let faces = yaad_faces::find(&[p, s], |shape, numbers| find.run(shape, numbers))?;
+        found.extend(faces.into_iter().map(|f| (n, yaad_faces::cut(p, &f.points), f)));
     }
     drop(find);
     let kind = if net.contains("sface") { yaad_faces::Kind::SFace } else { yaad_faces::Kind::AuraFace };
@@ -179,7 +173,7 @@ fn faces(yunet: &str, net: &str, limit: f32, photos: &[&str]) -> Result<(), Stri
         numbers.push(yaad_faces::unit(out.into_iter().next().ok_or("The network said nothing.")?.1));
     }
     let known: Vec<_> =
-        found.iter().zip(&numbers).map(|(f, n)| Known { photo: f.0 as i64, numbers: n, person: None }).collect();
+        found.iter().zip(&numbers).map(|(f, n)| Known { photo: f.0 as i64, numbers: n, ..Known::default() }).collect();
     for ((n, _, f), who) in found.iter().zip(yaad_faces::group(&known, limit)) {
         println!("{who}\t{}\t{:.0} × {:.0} at {:.0}, {:.0}\t{:.2}", photos[*n], f.width, f.height, f.x, f.y, f.sure);
     }
