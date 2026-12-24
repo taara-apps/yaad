@@ -53,6 +53,8 @@ type Place = (String, &'static str, Page, usize);
 pub struct Ui {
     pub window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
+    /// The last message with an Undo.
+    undo: glib::WeakRef<adw::Toast>,
     split: adw::OverlaySplitView,
     nav: gtk::Box,
     rail: gtk::Box,
@@ -354,6 +356,7 @@ impl Ui {
             banner,
             learning: RefCell::default(),
             learned: RefCell::default(),
+            undo: glib::WeakRef::new(),
             memory: gio::MemoryMonitor::dup_default(),
             power: gio::PowerProfileMonitor::get_default(),
             redraw: false.into(),
@@ -574,6 +577,12 @@ impl Ui {
             toast.set_button_label(Some("Undo"));
             let me = self.clone();
             toast.connect_button_clicked(move |_| undo(&me));
+            // Messages wait for each other. Undo is always for the last thing
+            // that was done.
+            if let Some(old) = self.undo.upgrade() {
+                old.dismiss();
+            }
+            self.undo.set(Some(&toast));
         }
         self.toasts.add_toast(toast);
     }
