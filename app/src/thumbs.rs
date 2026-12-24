@@ -224,8 +224,8 @@ fn first(cache: &Path, (key, size): &Copy) -> Option<gdk::MemoryTexture> {
     if yaad_thumb::place(cache, path, key.1, side(size)).exists() {
         return None;
     }
-    let small = yaad_scan::preview(path)?;
-    yaad_thumb::upright(&small.jpeg, small.turn, small.shape).map(to_texture)
+    let small = yaad_scan::preview(path).and_then(|s| yaad_thumb::upright(&s.jpeg, s.turn, s.shape));
+    small.or_else(|| yaad_thumb::hint(path)).map(to_texture)
 }
 
 /// How large the copy in the cache is. A little small does no harm.

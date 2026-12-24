@@ -933,6 +933,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "heic-decoder"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61c012c388f9a8e5f2e611d67cfca513d4735fd298b648a9c5a61859e34d9bcf"
+dependencies = [
+ "rayon",
+ "thiserror",
+]
+
+[[package]]
 name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2962,6 +2972,7 @@ version = "0.1.0-alpha.1"
 name = "yaad-scan"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "heic-decoder",
  "imagesize",
  "jiff",
  "kamadak-exif",
@@ -2973,9 +2984,12 @@ dependencies = [
 name = "yaad-thumb"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "heic-decoder",
  "image",
  "jpeg-decoder",
+ "moxcms",
  "tempfile",
+ "zune-heic",
 ]
 
 [[package]]
@@ -3112,6 +3126,35 @@ name = "zune-core"
 version = "0.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a0c9618cb48dd637f299644aee840956c4e0a4c758e53740bed4f0a780c595a"
+
+[[package]]
+name = "zune-heic"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46590339a0e50a5532ae8fdb7a2576dec2852258c4ec585399bd23a2b42a4bc2"
+dependencies = [
+ "zune-core",
+ "zune-inflate",
+ "zune-isobmff",
+]
+
+[[package]]
+name = "zune-inflate"
+version = "0.2.56"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f41c20b71bae2b388b396e3316503f6f3a02174633e33fa0f8bda9d8ecd3e7e1"
+dependencies = [
+ "simd-adler32",
+]
+
+[[package]]
+name = "zune-isobmff"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e66e17f976deba786f15863bc7431554bf6239f2166d43123df0e063a2500f2"
+dependencies = [
+ "zune-core",
+]
 
 [[package]]
 name = "zune-jpeg"

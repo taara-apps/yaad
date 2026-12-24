@@ -1,9 +1,11 @@
 //! Makes small, upright copies of photos and keeps them in a cache folder.
 //! The original is only ever read.
 
+mod heif;
+
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use image::metadata::Orientation;
@@ -21,18 +23,68 @@ pub fn make(path: &Path, size: u32) -> Result<RgbImage, String> {
 }
 
 fn make_it(path: &Path, size: u32) -> Result<RgbImage, String> {
-    let small = read_small(path, size);
-    let (img, turn) = match small {
-        Some(img) => (img, turn_of(path)),
-        None => open(path)?,
+    let (img, turn, colours) = match read_small(path, size) {
+        Some((img, colours)) => (img, turn_of(path), colours),
+        None => open(path, size)?,
     };
     let (w, h) = img.dimensions();
     let fit = f64::from(size) / f64::from(w.max(h));
     let small = |side: u32| ((f64::from(side) * fit).round() as u32).max(1);
     let img = if fit < 1.0 { shrink(&img, small(w), small(h)) } else { img };
-    let mut img = DynamicImage::ImageRgb8(img);
+    let mut img = DynamicImage::ImageRgb8(usual(img, colours.as_deref()));
     img.apply_orientation(turn);
     Ok(img.into_rgb8())
+}
+
+/// The very small copy in a HEIC photo, upright. Other photos have it in
+/// their EXIF, if they have one.
+pub fn hint(path: &Path) -> Option<RgbImage> {
+    careful(|| {
+        let file = heif_file(path).ok_or("not HEIF")?;
+        let (img, colours) = heif::small(&file, 64).ok_or("no small copy")?;
+        Ok(usual(img, colours.as_deref()))
+    })
+    .ok()
+}
+
+fn heif_file(path: &Path) -> Option<Vec<u8>> {
+    let mut f = File::open(path).ok()?;
+    let mut all = vec![0; 12];
+    f.read_exact(&mut all).ok()?;
+    if !heif::is(&all) {
+        return None;
+    }
+    f.read_to_end(&mut all).ok()?;
+    Some(all)
+}
+
+/// Screens and other programs expect sRGB. Phones write a wider kind, which
+/// looks pale when nobody says so.
+fn usual(mut img: RgbImage, profile: Option<&[u8]>) -> RgbImage {
+    use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
+    let Some(from) = profile.and_then(|p| ColorProfile::new_from_slice(p).ok()) else { return img };
+    if from.color_space != DataColorSpace::Rgb {
+        return img;
+    }
+    let to = ColorProfile::new_srgb();
+    let Ok(change) = from.create_transform_8bit(Layout::Rgb, &to, Layout::Rgb, TransformOptions::default()) else {
+        return img;
+    };
+    let line = img.width() as usize * 3;
+    let mut old = vec![0; line];
+    // The most usual profile is sRGB itself: nothing to do.
+    let some = [[250, 20, 20], [20, 250, 20], [20, 20, 250], [128, 128, 128], [200, 120, 60]].concat();
+    let mut same = vec![0; some.len()];
+    if change.transform(&some, &mut same).is_err() || some.iter().zip(&same).all(|(a, b)| a.abs_diff(*b) < 3) {
+        return img;
+    }
+    for row in img.chunks_exact_mut(line.max(3)) {
+        old.copy_from_slice(row);
+        if change.transform(&old, row).is_err() {
+            row.copy_from_slice(&old);
+        }
+    }
+    img
 }
 
 /// The small copy a camera put in a photo, turned upright (by EXIF's number).
@@ -53,7 +105,7 @@ pub fn upright(jpeg: &[u8], turn: u8, shape: f64) -> Option<RgbImage> {
 /// A large JPEG, read at a half, a quarter or an eighth of its size: the
 /// format allows that, and it takes far less memory. None if it doesn't pay,
 /// or if the usual way has to do it.
-fn read_small(path: &Path, size: u32) -> Option<RgbImage> {
+fn read_small(path: &Path, size: u32) -> Option<(RgbImage, Option<Vec<u8>>)> {
     let mut d = jpeg_decoder::Decoder::new(BufReader::new(File::open(path).ok()?));
     d.read_info().ok()?;
     let full = d.info()?;
@@ -65,7 +117,7 @@ fn read_small(path: &Path, size: u32) -> Option<RgbImage> {
         return None;
     }
     let pixels = d.decode().ok()?;
-    RgbImage::from_raw(w.into(), h.into(), pixels)
+    Some((RgbImage::from_raw(w.into(), h.into(), pixels)?, d.icc_profile()))
 }
 
 /// Exactly this large, for a place on the screen: the middle of the picture,
@@ -75,7 +127,8 @@ pub fn exact(path: &Path, width: u32, height: u32) -> Result<RgbImage, String> {
 }
 
 fn exact_it(path: &Path, width: u32, height: u32) -> Result<RgbImage, String> {
-    let mut img = open(path)?.0;
+    let (mut img, _, colours) = open(path, width.max(height))?;
+    img = usual(img, colours.as_deref());
     let (w, h) = img.dimensions();
     let fit = (f64::from(w) / f64::from(width)).min(f64::from(h) / f64::from(height));
     let part = |side: u32, most: u32| ((f64::from(side) * fit).round() as u32).clamp(1, most);
@@ -96,8 +149,14 @@ fn careful(work: impl FnOnce() -> Result<RgbImage, String>) -> Result<RgbImage, 
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("the photo is broken".into()))
 }
 
-/// The picture as it's stored, and how it has to be turned.
-fn open(path: &Path) -> Result<(RgbImage, Orientation), String> {
+/// The picture as it's stored, how it has to be turned, and its colour
+/// profile. If the file has a copy that is large enough, that will do.
+fn open(path: &Path, size: u32) -> Result<(RgbImage, Orientation, Option<Vec<u8>>), String> {
+    if let Some(file) = heif_file(path) {
+        let small = heif::small(&file, size);
+        let (img, colours) = small.map_or_else(|| heif::decode(&file), Ok)?;
+        return Ok((img, Orientation::NoTransforms, colours));
+    }
     let mut decoder = ImageReader::open(path)
         .map_err(|e| e.to_string())?
         .with_guessed_format()
@@ -109,7 +168,8 @@ fn open(path: &Path) -> Result<(RgbImage, Orientation), String> {
         return Err(format!("{w} × {h} is too large"));
     }
     let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    Ok((flat(DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?), turn))
+    let colours = decoder.icc_profile().ok().flatten();
+    Ok((flat(DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?), turn, colours))
 }
 
 /// Which pixels a smaller pixel covers, and how much of each.
@@ -227,6 +287,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wide_colours_become_usual_ones() {
+        let img = RgbImage::from_pixel(3, 2, Rgb([200, 60, 40]));
+        let p3 = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+        let red = usual(img.clone(), Some(&p3)).get_pixel(2, 1).0;
+        assert!(red[0] > 210 && red[1] < 52, "stronger, as sRGB has to say it: {red:?}");
+        let srgb = moxcms::ColorProfile::new_srgb().encode().unwrap();
+        assert_eq!(usual(img.clone(), Some(&srgb)), img);
+        assert_eq!(usual(img.clone(), Some(b"nonsense")), img);
+    }
+
+    #[test]
     fn a_small_copy_has_to_fit() {
         let mut jpeg = std::io::Cursor::new(Vec::new());
         RgbImage::from_pixel(160, 120, Rgb([200, 10, 10])).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
@@ -257,7 +328,7 @@ mod tests {
         let p = dir.path().join("large.jpg");
         let img = RgbImage::from_fn(1601, 1200, |x, y| Rgb([(x / 8) as u8, (y / 6) as u8, 90]));
         img.save(&p).unwrap();
-        let quick = read_small(&p, 200).expect("a JPEG can do this");
+        let quick = read_small(&p, 200).expect("a JPEG can do this").0;
         assert!(quick.width() < 1000, "{}", quick.width());
         let (a, b) = (make(&p, 200).unwrap(), shrink(&img, 200, 150));
         assert_eq!(a.dimensions(), (200, 150));

@@ -2,14 +2,14 @@
 //! size, date, place and camera. It changes nothing and remembers nothing.
 
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use exif::{In, Tag, Value};
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 
 /// The kinds of file Yaad can show.
-pub const EXTENSIONS: [&str; 8] = ["jpg", "jpeg", "png", "webp", "gif", "tif", "tiff", "bmp"];
+pub const EXTENSIONS: [&str; 11] = ["jpg", "jpeg", "png", "webp", "gif", "tif", "tiff", "bmp", "heic", "heif", "hif"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
@@ -78,8 +78,7 @@ pub fn read(path: &Path) -> Result<Found, String> {
 
 fn read_it(path: &Path) -> Result<Found, String> {
     let (size, modified) = stamp(path)?;
-    let dims = imagesize::size(path).map_err(|e| e.to_string())?;
-    let (mut width, mut height) = (dims.width as u32, dims.height as u32);
+    let (mut width, mut height, upright) = self::size(path)?;
     if width == 0 || height == 0 {
         return Err("the picture is empty".into());
     }
@@ -87,7 +86,8 @@ fn read_it(path: &Path) -> Result<Found, String> {
     let exif = exif.as_ref();
 
     let orientation = exif.and_then(|x| uint(x, Tag::Orientation)).unwrap_or(1);
-    if (5..=8).contains(&orientation) {
+    // HEIF has its own word for this.
+    if (5..=8).contains(&orientation) && !upright {
         std::mem::swap(&mut width, &mut height);
     }
     let clock = exif.and_then(|x| {
@@ -141,12 +141,58 @@ pub fn preview(path: &Path) -> Option<Preview> {
         let from = number(Tag::JPEGInterchangeFormat)?;
         let jpeg = x.buf().get(from..from.checked_add(number(Tag::JPEGInterchangeFormatLength)?)?)?;
         let turn = uint(&x, Tag::Orientation).and_then(|t| t.try_into().ok()).unwrap_or(1);
-        let all = imagesize::size(path).ok()?;
-        let shape = all.width as f64 / all.height.max(1) as f64;
-        let shape = if turn >= 5 { 1.0 / shape } else { shape };
+        let (w, h, upright) = size(path).ok()?;
+        let shape = f64::from(w) / f64::from(h.max(1));
+        let shape = if turn >= 5 && !upright { 1.0 / shape } else { shape };
         jpeg.starts_with(&[0xff, 0xd8]).then(|| Preview { jpeg: jpeg.to_vec(), turn, shape })
     })
     .ok()?
+}
+
+fn heif(path: &Path) -> bool {
+    let mut start = [0; 8];
+    File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && start[4..] == *b"ftyp"
+}
+
+/// The size of a HEIF photo, upright. The pixels are most of the file, and
+/// not needed for this: they are not read.
+fn heif_size(path: &Path) -> Result<(u32, u32), String> {
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let len = f.metadata().map_err(|e| e.to_string())?.len();
+    if len > 1 << 30 {
+        return Err("the file is too large".into());
+    }
+    let mut all = vec![0; len as usize];
+    let mut at = 0;
+    while at + 8 <= all.len() {
+        let long = (at + 16).min(all.len());
+        f.seek(SeekFrom::Start(at as u64)).and_then(|_| f.read_exact(&mut all[at..long])).map_err(|e| e.to_string())?;
+        let number = |r: std::ops::Range<usize>| all.get(r).map_or(0, |b| b.iter().fold(0u64, |n, b| n << 8 | u64::from(*b)));
+        let size = match number(at..at + 4) {
+            0 => len - at as u64,
+            1 => number(at + 8..at + 16),
+            n => n,
+        };
+        let end = (at as u64).saturating_add(size).min(len) as usize;
+        if size < 8 {
+            break;
+        }
+        if all[at + 4..at + 8] != *b"mdat" && end > long {
+            f.read_exact(&mut all[long..end]).map_err(|e| e.to_string())?;
+        }
+        at = end;
+    }
+    let info = heic_decoder::probe(&all).map_err(|e| e.to_string())?;
+    Ok((info.width as u32, info.height as u32))
+}
+
+/// Width and height of the file's picture, and if it's upright already.
+fn size(path: &Path) -> Result<(u32, u32, bool), String> {
+    if heif(path) {
+        return heif_size(path).map(|(w, h)| (w, h, true));
+    }
+    let s = imagesize::size(path).map_err(|e| e.to_string())?;
+    Ok((s.width as u32, s.height as u32, false))
 }
 
 fn date(s: &str) -> Option<DateTime> {
@@ -352,6 +398,21 @@ mod tests {
         std::fs::write(&p, wrap(tiff.into_inner())).unwrap();
         // The whole photo is 30 × 20.
         assert_eq!(preview(&p), Some(Preview { jpeg: small.to_vec(), turn: 6, shape: 20.0 / 30.0 }));
+    }
+
+    #[test]
+    fn a_heic_photo_is_measured_upright() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("IMG_1.HEIC");
+        std::fs::write(&p, include_bytes!("../test/turned.heic")).unwrap();
+        assert!(is_photo(&p));
+        let f = read(&p).unwrap();
+        assert_eq!((f.width, f.height), (120, 160), "turned once, not twice");
+        assert_eq!((f.taken.as_str(), f.dated), ("2025-07-18 20:31:05", true));
+        // The size doesn't need the pixels.
+        assert_eq!(size(&p), Ok((120, 160, true)));
+        std::fs::write(&p, &include_bytes!("../test/turned.heic")[..200]).unwrap();
+        assert!(read(&p).is_err());
     }
 
     #[test]
