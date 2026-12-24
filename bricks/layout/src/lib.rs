@@ -7,6 +7,7 @@
 //! no gap is left at the end of a row.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Photo {
@@ -125,6 +126,35 @@ pub fn wall(photos: &[Photo], width: i32, tall: f64, gap: i32) -> Vec<Band> {
         end = start;
     }
     cuts.into_iter().rev().map(|(items, kind)| w.band(items, kind)).collect()
+}
+
+/// Several walls, for months or days that don't touch each other. A long list
+/// is shared by up to `hands` threads, so that nobody waits for it.
+pub fn walls(lists: &[Vec<Photo>], width: i32, tall: f64, gap: i32, hands: usize) -> Vec<Vec<Band>> {
+    let photos: usize = lists.iter().map(Vec::len).sum();
+    // Starting a thread takes as long as placing some hundred photos.
+    let hands = hands.clamp(1, 8).min(photos / 1000 + 1).min(lists.len());
+    if hands < 2 {
+        return lists.iter().map(|l| wall(l, width, tall, gap)).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        while let Some((i, l)) = Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|i| Some((i, lists.get(i)?))) {
+            done.push((i, wall(l, width, tall, gap)));
+        }
+        done
+    };
+    let mut all = vec![Vec::new(); lists.len()];
+    std::thread::scope(|s| {
+        let others: Vec<_> = (1..hands).map(|_| s.spawn(work)).collect();
+        let mine = work();
+        let others = others.into_iter().flat_map(|t| t.join().expect("only arithmetic"));
+        for (i, bands) in mine.into_iter().chain(others) {
+            all[i] = bands;
+        }
+    });
+    all
 }
 
 impl Wall<'_> {
@@ -334,6 +364,14 @@ mod tests {
         let b = wall(&photos(&[1.5]), 1000, 172.0, 4);
         assert_eq!((b.len(), b[0].height), (1, 275));
         assert!(wall(&[], 1000, 172.0, 4).is_empty());
+    }
+
+    #[test]
+    fn many_walls_are_the_same_as_one_by_one() {
+        let lists: Vec<Vec<Photo>> = (0..200).map(|n| mixed(n % 37)).collect();
+        let one: Vec<_> = lists.iter().map(|l| wall(l, 1200, 180.0, 4)).collect();
+        assert_eq!(walls(&lists, 1200, 180.0, 4, 4), one);
+        assert_eq!(walls(&[], 1200, 180.0, 4, 4), Vec::<Vec<Band>>::new());
     }
 
     #[test]

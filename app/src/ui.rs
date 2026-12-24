@@ -1732,9 +1732,13 @@ impl Ui {
             Page::Photos => {
                 lines.push(Line::Space(24));
                 let months = by(&shown, |i| (i.year, i.month));
-                for ((y, m), l) in &months {
+                let front = |l: &[Rc<Item>]| -> Vec<Rc<Item>> {
                     let state = self.state.borrow();
-                    let front: Vec<_> = l.iter().filter(|i| !state.behind.contains(&i.id())).cloned().collect();
+                    l.iter().filter(|i| !state.behind.contains(&i.id())).cloned().collect()
+                };
+                let fronts: Vec<_> = months.iter().map(|m| front(&m.1)).collect();
+                self.place(&fronts, inner);
+                for (((y, m), l), front) in months.iter().zip(&fronts) {
                     if front.is_empty() {
                         continue;
                     }
@@ -1746,8 +1750,7 @@ impl Ui {
                     }
                     let sub = if places.is_empty() { photos(l.len()) } else { places.join(", ") };
                     lines.push(Line::Heading { title: format!("{} {y}", MONTHS[*m as usize - 1]), sub, month: Some((*y, *m)) });
-                    drop(state);
-                    self.wall(&mut lines, &front, inner, &[]);
+                    self.wall(&mut lines, front, inner, &[]);
                     lines.push(Line::Space(28));
                 }
                 if self.room.get() == Room::Wide {
@@ -1868,17 +1871,8 @@ impl Ui {
         let state = self.state.borrow();
         let photos_page = *self.page.borrow() == Page::Photos;
         let phone = self.room.get() == Room::Phone;
-        let gap = if phone { 3 } else { 4 };
-        let tall = if phone {
-            // Two or three beside each other.
-            f64::from(width) * 0.32
-        } else {
-            self.settings.borrow().row * if self.space.get() == Space::Large { 1.35 } else { 1.0 }
-        };
-        // Among favourites, or in one's search, all are worth the same.
-        let mixed = !matches!(*self.page.borrow(), Page::Favourites | Page::Search);
-        let photos: Vec<_> =
-            items.iter().map(|i| yaad_layout::Photo { shape: i.shape, large: mixed && i.photo.favourite }).collect();
+        let (tall, gap) = self.row(width);
+        let photos = self.shapes(items);
         let why = chips
             .iter()
             // Its badge says that already.
@@ -1906,17 +1900,43 @@ impl Ui {
         }
     }
 
+    /// How high a row of photos should be, and the space between them.
+    fn row(&self, width: i32) -> (f64, i32) {
+        if self.room.get() == Room::Phone {
+            // Two or three beside each other.
+            return (f64::from(width) * 0.32, 3);
+        }
+        (self.settings.borrow().row * if self.space.get() == Space::Large { 1.35 } else { 1.0 }, 4)
+    }
+
+    fn shapes(&self, items: &[Rc<Item>]) -> Vec<yaad_layout::Photo> {
+        // Among favourites, or in one's search, all are worth the same.
+        let mixed = !matches!(*self.page.borrow(), Page::Favourites | Page::Search);
+        items.iter().map(|i| yaad_layout::Photo { shape: i.shape, large: mixed && i.photo.favourite }).collect()
+    }
+
     /// Works out where photos go only when they, or the width, have changed.
     fn placed(&self, photos: &[yaad_layout::Photo], width: i32, tall: f64, gap: i32) -> Rc<Vec<yaad_layout::Band>> {
-        let mut hash = DefaultHasher::new();
-        (tall.to_bits(), gap).hash(&mut hash);
-        photos.iter().for_each(|p| (p.shape.to_bits(), p.large).hash(&mut hash));
+        let bands = || Rc::new(yaad_layout::wall(photos, width, tall, gap));
+        self.known(width).entry(mark(photos, tall, gap)).or_insert_with(bands).clone()
+    }
+
+    fn known(&self, width: i32) -> std::cell::RefMut<'_, Placed> {
         let mut placed = self.placed.borrow_mut();
         if placed.0 != width || placed.1.len() > 4000 {
             *placed = (width, HashMap::new());
         }
-        let bands = || Rc::new(yaad_layout::wall(photos, width, tall, gap));
-        placed.1.entry(hash.finish()).or_insert_with(bands).clone()
+        std::cell::RefMut::map(placed, |p| &mut p.1)
+    }
+
+    /// Does the work of `placed` for many walls at the same time.
+    fn place(&self, lists: &[Vec<Rc<Item>>], width: i32) {
+        let (tall, gap) = self.row(width);
+        let mut known = self.known(width);
+        let all = lists.iter().map(|l| self.shapes(l)).map(|l| (mark(&l, tall, gap), l));
+        let (marks, new): (Vec<_>, Vec<_>) = all.filter(|(m, _)| !known.contains_key(m)).unzip();
+        let hands = std::thread::available_parallelism().map_or(1, |n| n.get());
+        known.extend(marks.into_iter().zip(yaad_layout::walls(&new, width, tall, gap, hands).into_iter().map(Rc::new)));
     }
 
     fn covers(&self, lines: &mut Vec<Line>, covers: Vec<Cover>, width: i32, least: i32, shape: f64) {
@@ -2225,4 +2245,12 @@ pub fn clear(b: &gtk::Box) {
 /// Rows on a white card.
 pub fn card() -> gtk::ListBox {
     gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["card"]).build()
+}
+
+/// The same for walls that look the same.
+fn mark(photos: &[yaad_layout::Photo], tall: f64, gap: i32) -> u64 {
+    let mut hash = DefaultHasher::new();
+    (tall.to_bits(), gap).hash(&mut hash);
+    photos.iter().for_each(|p| (p.shape.to_bits(), p.large).hash(&mut hash));
+    hash.finish()
 }
