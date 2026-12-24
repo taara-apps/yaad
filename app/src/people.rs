@@ -1,16 +1,14 @@
 //! The people in the photos: their page, their names, and the questions about
 //! them. `eyes.rs` finds them.
 
-use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::glib;
 
 use crate::dialogs::{named, row};
-use crate::eyes::{self, JOB, PAIRS, Pair};
+use crate::eyes::{self, JOB, PAIRS};
+use crate::get;
 use crate::grid::{Cover, Goal, Line, words};
 use crate::state::{Page, Person, State, Who, best, photos};
 use crate::thumbs::{Key, Slot};
@@ -83,31 +81,22 @@ pub fn faces_row(ui: &Rc<Ui>) -> Option<gtk::Widget> {
 /// What the page says while it has nobody to show.
 pub fn empty(ui: &Rc<Ui>) -> gtk::Box {
     let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
-    let on = ui.settings.borrow().jobs.get(JOB).and_then(|id| Pair::of(id));
-    let pair = on.unwrap_or(&PAIRS[0]);
+    let on = get::chosen(&ui.settings.borrow(), JOB);
+    let set = on.unwrap_or(&PAIRS[0].set);
     let say = |title: &str, text: &str| {
         b.append(&words(title, "section"));
         b.append(&words(text, "dim"));
     };
-    if ui.fetch.busy().is_some() {
+    if ui.fetch.busy(JOB) {
         say("Getting Ready", "Yaad downloads what it needs to know faces apart. This happens once.");
-        b.append(&progress(ui));
-    } else if on.is_none() || !pair.here() {
+        b.append(&get::progress(ui));
+    } else if on.is_none() || !set.here() {
         say(
             "Find the People in Your Photos",
             "Yaad can put the photos of each person together, so that you can name them and search for them. \
              It does this on your computer. No photo or face leaves it.",
         );
-        let size = glib::format_size(pair.size());
-        let get = gtk::Button::builder()
-            .label(if pair.here() { "Turn On".to_owned() } else { format!("Download, {size}") })
-            .halign(gtk::Align::Start)
-            .css_classes(["suggested-action"])
-            .build();
-        let me = ui.clone();
-        get.connect_clicked(move |_| choose(&me, Some(pair)));
-        b.append(&get);
-        b.append(&words(&format!("{}. {}", pair.name, pair.terms), "sub"));
+        get::offer(ui, set).iter().for_each(|w| b.append(w));
     } else if ui.settings.borrow().plugged && !yaad_choose::plugged_in() {
         say("Waiting for the Charger", "Yaad looks for people when the charger is in.");
         let now = gtk::Button::builder().label("Look Now").halign(gtk::Align::Start).build();
@@ -482,180 +471,19 @@ pub fn in_photo(ui: &Rc<Ui>, photo: i64) {
     d.present(Some(&ui.window));
 }
 
-// ---------------------------------------------------------- the download
-
-type Bar = (glib::WeakRef<gtk::ProgressBar>, glib::WeakRef<gtk::Label>);
-
-/// What is being downloaded now.
-#[derive(Default)]
-pub struct Fetch {
-    now: Cell<Option<&'static str>>,
-    /// Bytes: there, and all.
-    done: Cell<(u64, u64)>,
-    stop: RefCell<Arc<AtomicBool>>,
-    bars: RefCell<Vec<Bar>>,
-}
-
-impl Fetch {
-    pub fn busy(&self) -> Option<&'static str> {
-        self.now.get()
-    }
-
-    fn show(&self) {
-        let (done, all) = self.done.get();
-        self.bars.borrow_mut().retain(|(bar, text)| {
-            let Some((bar, text)) = bar.upgrade().zip(text.upgrade()) else { return false };
-            bar.set_fraction(done as f64 / all.max(1) as f64);
-            text.set_text(&format!("{} of {}", glib::format_size(done), glib::format_size(all)));
-            true
-        });
-    }
-}
-
-/// How far the download is, and a way to stop it.
-fn progress(ui: &Rc<Ui>) -> gtk::Box {
-    let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
-    let (bar, text) = (gtk::ProgressBar::new(), words("", "sub"));
-    named(&bar, "Download");
-    let stop = gtk::Button::builder().label("Cancel").halign(gtk::Align::Start).build();
-    let me = ui.clone();
-    stop.connect_clicked(move |_| me.fetch.stop.borrow().store(true, Ordering::Relaxed));
-    ui.fetch.bars.borrow_mut().push((bar.downgrade(), text.downgrade()));
-    b.append(&bar);
-    b.append(&text);
-    b.append(&stop);
-    ui.fetch.show();
-    b
-}
-
-/// Use this pair, or none. What isn't there is downloaded first.
-pub fn choose(ui: &Rc<Ui>, pair: Option<&'static Pair>) {
-    let on = |id: Option<&str>| {
-        let mut s = ui.settings.borrow_mut();
-        match id {
-            Some(id) => s.jobs.insert(JOB.into(), id.into()),
-            None => s.jobs.remove(JOB),
-        };
-        s.save();
-        drop(s);
-        ui.send_models();
-        ui.reload();
-    };
-    let Some(pair) = pair else { return on(None) };
-    if pair.here() {
-        return on(Some(pair.id));
-    }
-    if ui.fetch.busy().is_some() {
-        return;
-    }
-    let stop = Arc::new(AtomicBool::new(false));
-    ui.fetch.stop.replace(stop.clone());
-    ui.fetch.now.set(Some(pair.id));
-    ui.fetch.done.set((0, pair.size()));
-    let (tell, told) = async_channel::unbounded();
-    let work = gio::spawn_blocking(move || {
-        let mut before = 0;
-        for (wanted, to) in pair.parts() {
-            let mut last = 0;
-            yaad_fetch::fetch(&wanted, &to, &stop, |n| {
-                if n == wanted.size || n - last > 200_000 {
-                    last = n;
-                    let _ = tell.try_send(before + n);
-                }
-            })?;
-            before += wanted.size;
-        }
-        Ok(())
-    });
-    let me = ui.clone();
-    glib::spawn_future_local(async move {
-        while let Ok(n) = told.recv().await {
-            me.fetch.done.set((n, pair.size()));
-            me.fetch.show();
-        }
-        let done = work.await;
-        me.fetch.now.set(None);
-        match done {
-            Ok(Ok(())) => {
-                me.say("Yaad is looking for people now", NOTHING);
-                choose(&me, Some(pair));
-            }
-            Ok(Err(yaad_fetch::Failed::Stopped)) => {}
-            Ok(Err(yaad_fetch::Failed::Because(e))) => {
-                let again = move |ui: &Rc<Ui>| choose(ui, Some(pair));
-                me.tell(&format!("The download failed. {e}"), "Try Again", 10, again);
-            }
-            Err(_) => me.say("The download failed", NOTHING),
-        }
-        me.later();
-        me.fetched();
-    });
-    ui.later();
-    ui.fetched();
-}
-
 // ----------------------------------------------------------- preferences
-
-/// What is chosen now, in a word or two.
-pub fn chosen(ui: &Ui) -> &'static str {
-    let s = ui.settings.borrow();
-    s.jobs.get(JOB).and_then(|id| Pair::of(id)).map_or("Off", |p| p.name)
-}
 
 /// The choices, and how they are tuned. `again` fills the page anew.
 pub fn fill(ui: &Rc<Ui>, page: &gtk::Box, again: impl Fn() + Clone + 'static) {
-    let list = crate::dialogs::group(page, "People");
-    let now = ui.settings.borrow().jobs.get(JOB).and_then(|id| Pair::of(id)).map(|p| p.id);
-    let mut first: Option<gtk::CheckButton> = None;
-    for pair in PAIRS.iter().map(Some).chain([None]) {
-        let (name, about) = match pair {
-            Some(p) if p.here() => (p.name, format!("{}. {} on this computer.", p.about, glib::format_size(p.size()))),
-            Some(p) => (p.name, format!("{}. A download of {}. {}", p.about, glib::format_size(p.size()), p.terms)),
-            None => ("Off", "Yaad doesn’t look for people. Names that you gave stay.".to_owned()),
-        };
-        let radio = gtk::CheckButton::builder().active(now == pair.map(|p| p.id)).css_classes(["choice"]).build();
-        radio.set_group(first.as_ref());
-        first.get_or_insert(radio.clone());
-        named(&radio, name);
-        radio.set_sensitive(ui.fetch.busy().is_none());
-        let (me, again) = (ui.clone(), again.clone());
-        radio.connect_toggled(move |r| {
-            if r.is_active() {
-                choose(&me, pair);
-                again();
-            }
-        });
-        list.append(&row(name, &about, Some(radio.upcast_ref())));
-    }
-    let me = again.clone();
-    // Built again when the download begins or ends.
-    ui.fetching.replace(Some(Box::new(me)));
-    if ui.fetch.busy().is_some() {
-        page.append(&progress(ui));
-    }
+    get::choices(ui, page, "People", JOB, "Yaad doesn’t look for people. Names that you gave stay.", again.clone());
 
     let tune = crate::dialogs::group(page, "Tuning");
-    let alike = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 5.0);
-    alike.set_value(ui.settings.borrow().alike);
-    alike.set_width_request(180);
-    alike.set_draw_value(false);
-    named(&alike, "Same Person");
-    let (me, waits) = (ui.clone(), Rc::new(Cell::new(0u32)));
-    alike.connect_value_changed(move |s| {
-        me.settings.borrow_mut().alike = s.value();
-        let mine = waits.get() + 1;
-        waits.set(mine);
-        // When it has stopped moving.
-        let (me, waits) = (me.clone(), waits.clone());
-        glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
-            if waits.get() == mine {
-                me.settings.borrow().save();
-                me.send_models();
-                me.work.group(true);
-            }
-        });
+    let now = ui.settings.borrow().alike;
+    let alike = crate::dialogs::slider(ui, "Same Person", now, |s, v| s.alike = v, |ui| {
+        ui.send_models();
+        ui.work.group(true);
     });
-    tune.append(&row("Same Person", "How alike two faces must be. Left: bigger groups. Right: fewer mistakes.", Some(alike.upcast_ref())));
+    tune.append(&row("Same Person", "How alike two faces must be. Left: bigger groups. Right: fewer mistakes.", Some(&alike)));
     let sizes = gtk::Box::builder().css_classes(["segments"]).build();
     let mut first: Option<gtk::ToggleButton> = None;
     for (id, name, _) in eyes::SIZES {
@@ -675,22 +503,7 @@ pub fn fill(ui: &Rc<Ui>, page: &gtk::Box, again: impl Fn() + Clone + 'static) {
     }
     tune.append(&row("Smallest Face", "Skips strangers far away", Some(sizes.upcast_ref())));
 
-    if PAIRS.iter().any(Pair::here) && ui.fetch.busy().is_none() {
-        let disk = crate::dialogs::group(page, "On This Computer");
-        for p in PAIRS.iter().filter(|p| p.here()) {
-            let bin = gtk::Button::builder().label("Remove").build();
-            named(&bin, &format!("Remove {}", p.name));
-            let (me, again) = (ui.clone(), again.clone());
-            bin.connect_clicked(move |_| {
-                if me.settings.borrow().jobs.get(JOB).is_some_and(|id| id == p.id) {
-                    choose(&me, None);
-                }
-                p.remove();
-                again();
-            });
-            disk.append(&row(p.name, "Removes the download. People and their names stay.", Some(bin.upcast_ref())));
-        }
-    }
+    get::on_disk(ui, page, JOB, "Removes the download. People and their names stay.", again);
 }
 
 /// The question at the top of the page.

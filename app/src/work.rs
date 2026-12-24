@@ -16,6 +16,8 @@ use yaad_models::{Pack, Session};
 
 use crate::eyes::{self, Eyes};
 use crate::gentle;
+use crate::get::Set;
+use crate::sense::Seer;
 use crate::thumbs::SIZE;
 
 pub enum Event {
@@ -31,6 +33,8 @@ pub enum Event {
     Learning { model: String, left: usize },
     /// The models wait until the processor has cooled down.
     TooHot,
+    /// The search knows more photos.
+    Scenes,
     /// A model gave up.
     Trouble { model: String, error: String },
 }
@@ -42,8 +46,9 @@ enum Files {
 }
 
 enum Learn {
-    /// The models that are on, what knows faces, and when to wait.
-    Models(Vec<Pack>, Option<Eyes>, Limits),
+    /// The models that are on, what knows faces, what sees for the search,
+    /// and when to wait.
+    Models(Vec<Pack>, Option<Eyes>, Option<&'static Set>, Limits),
     /// Somebody said who is who, or (`true`) how alike faces must be.
     Group(bool),
     /// There may be new photos.
@@ -91,8 +96,8 @@ impl Work {
         let _ = self.files.send(Files::Folder(folder.to_owned(), watch));
     }
 
-    pub fn models(&self, on: Vec<Pack>, eyes: Option<Eyes>, limits: Limits) {
-        self.order(Learn::Models(on, eyes, limits));
+    pub fn models(&self, on: Vec<Pack>, eyes: Option<Eyes>, sense: Option<&'static Set>, limits: Limits) {
+        self.order(Learn::Models(on, eyes, sense, limits));
     }
 
     /// Put the faces in groups again; `anew`: from the beginning.
@@ -377,6 +382,9 @@ fn look(lib: &mut Library, tell: &async_channel::Sender<Event>) -> Result<(), St
 
 // ------------------------------------------------------------ the models
 
+/// The number, the file, when it changed, and the shape.
+type Photo = (i64, String, i64, f64);
+
 struct Learner {
     lib: Library,
     tell: async_channel::Sender<Event>,
@@ -399,7 +407,7 @@ impl Learner {
     }
 
     fn run(&mut self, orders: &Receiver<Learn>) {
-        let mut eyes = None;
+        let (mut eyes, mut sense) = (None, None);
         let (mut models, mut limits) = (Vec::new(), Limits { plugged: true, cool: true, threads: 1 });
         let mut waiting = false;
         loop {
@@ -418,7 +426,7 @@ impl Learner {
                 match o {
                     Learn::Quit => return,
                     Learn::Wake => {}
-                    Learn::Models(on, e, l) => (models, eyes, limits) = (on, e, l),
+                    Learn::Models(on, e, s, l) => (models, eyes, sense, limits) = (on, e, s, l),
                     Learn::Group(anew) => group = Some(anew || group == Some(true)),
                     Learn::ForgetFaces => {
                         if let Err(e) = self.lib.forget_faces() {
@@ -439,17 +447,20 @@ impl Learner {
             if let Some((anew, eyes)) = group.zip(eyes) {
                 self.group(&eyes, anew);
             }
-            let any = !models.is_empty() || eyes.is_some();
+            let any = !models.is_empty() || eyes.is_some() || sense.is_some();
             waiting = any && later(limits.plugged);
             if waiting {
                 continue;
             }
-            if let Some(eyes) = eyes {
-                let model = "People".to_owned();
-                if let Err(error) = self.faces(&eyes, limits) {
-                    say(&self.tell, Event::Trouble { model: model.clone(), error });
+            let done = [
+                eyes.map(|e| ("People", self.faces(&e, limits))),
+                sense.filter(|_| !self.stop.load(Ordering::Relaxed)).map(|s| ("Search", self.scenes(s, limits))),
+            ];
+            for (model, done) in done.into_iter().flatten() {
+                if let Err(error) = done {
+                    say(&self.tell, Event::Trouble { model: model.into(), error });
                 }
-                say(&self.tell, Event::Learning { model, left: 0 });
+                say(&self.tell, Event::Learning { model: model.into(), left: 0 });
             }
             for m in &models {
                 if self.stop.load(Ordering::Relaxed) {
@@ -486,29 +497,57 @@ impl Learner {
 
     /// Look for faces in photos that weren't looked at yet.
     fn faces(&mut self, eyes: &Eyes, limits: Limits) -> Result<(), String> {
+        let mut open = None;
+        let id = eyes.pair.set.id;
+        let one = |me: &mut Learner, (photo, path, ..): &Photo| {
+            let found = ready(&mut open, || eyes::Open::new(eyes.pair, limits.threads))?.look(Path::new(path));
+            // The photo may have left the library meanwhile.
+            found.map(|f| drop(me.lib.set_faces(*photo, id, &f)))
+        };
+        self.each("People", id, limits, one, |me| me.group(eyes, false))
+    }
+
+    /// Remember what photos are about, for the search.
+    fn scenes(&mut self, set: &'static Set, limits: Limits) -> Result<(), String> {
+        let mut seer = None;
+        let one = |me: &mut Learner, (photo, path, modified, _): &Photo| {
+            let seer = ready(&mut seer, || Seer::new(set, limits.threads))?;
+            // The window needs that copy, too.
+            let copy = yaad_thumb::cached(&me.thumbs, Path::new(path), *modified, SIZE, crate::photo::make)?;
+            let about = seer.look(&copy)?;
+            drop(me.lib.set_meaning(*photo, set.id, &about));
+            Ok(())
+        };
+        self.each("Search", set.id, limits, one, |me| {
+            say(&me.tell, Event::Scenes);
+        })
+    }
+
+    /// Goes through the photos that `source` hasn't seen, newest first. `show`
+    /// is called soon, then less and less often, and at the end.
+    fn each(
+        &mut self,
+        name: &str,
+        source: &str,
+        limits: Limits,
+        mut one: impl FnMut(&mut Learner, &Photo) -> Result<(), String>,
+        show: impl Fn(&mut Learner),
+    ) -> Result<(), String> {
         let doubles = doubles(&self.lib).map_err(|e| e.to_string())?;
-        let mut new = self.lib.unseen(eyes.pair.id).map_err(|e| e.to_string())?;
+        let mut new = self.lib.unseen(source).map_err(|e| e.to_string())?;
         new.retain(|p| !doubles.contains(&p.1));
-        if new.is_empty() {
-            return Ok(());
-        }
-        let mut open = eyes::Open::new(eyes.pair, limits.threads)?;
-        let (mut told, mut grouped, mut every) = (None::<Instant>, Instant::now(), 10);
+        let (mut told, mut shown, mut every) = (None::<Instant>, Instant::now(), 10);
         let (mut cooled, mut failed, mut done) = (false, 0, 0);
-        for (n, (id, path, ..)) in new.iter().enumerate() {
+        for (n, photo) in new.iter().enumerate() {
             if self.enough(limits, &mut cooled) {
                 break;
             }
             if std::mem::take(&mut cooled) || told.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
-                say(&self.tell, Event::Learning { model: "People".into(), left: new.len() - n });
+                say(&self.tell, Event::Learning { model: name.into(), left: new.len() - n });
                 told = Some(Instant::now());
             }
-            match open.look(Path::new(path)) {
-                Ok(found) => {
-                    (failed, done) = (0, done + 1);
-                    // The photo may have left the library meanwhile.
-                    let _ = self.lib.set_faces(*id, eyes.pair.id, &found);
-                }
+            match one(self, photo) {
+                Ok(()) => (failed, done) = (0, done + 1),
                 Err(e) => {
                     failed += 1;
                     // One photo can be broken, but not so many.
@@ -517,15 +556,14 @@ impl Learner {
                     }
                 }
             }
-            // The first people soon, and then less and less often.
-            if grouped.elapsed() > Duration::from_secs(every) {
-                self.group(eyes, false);
+            if shown.elapsed() > Duration::from_secs(every) {
+                show(self);
                 every = (every * 2).min(300);
-                grouped = Instant::now();
+                shown = Instant::now();
             }
         }
         if done > 0 {
-            self.group(eyes, false);
+            show(self);
         }
         Ok(())
     }
@@ -584,6 +622,15 @@ impl Learner {
         }
         Ok(())
     }
+}
+
+/// A network is opened only when there is a photo for it. If it can't be, that
+/// is said at once and not for each photo.
+fn ready<T>(kept: &mut Option<T>, open: impl FnOnce() -> Result<T, String>) -> Result<&mut T, String> {
+    if kept.is_none() {
+        *kept = Some(open()?);
+    }
+    kept.as_mut().ok_or_else(String::new)
 }
 
 /// When and how hard the models may work.

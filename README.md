@@ -29,6 +29,8 @@ when you empty it, the file moves to the computer's own Trash.
 - A timeline by year, month or day added. Photos keep their shape, and similar ones are stacked
 - Favourites, folders, albums, album groups, and smart albums that keep a search up to date
 - Search by date, season, colour or file name, even with a typing mistake
+- Search in your own words, such as "dog in the snow". It needs a download of 358 MB, which starts when
+  you ask for it. Photos and searches stay on your computer. It understands English best
 - A photo view with zoom and the camera's details
 - A check for new versions, when you ask or once a day. It is off until you turn it on
 - Light and dark styles, and layouts for phones and tablets

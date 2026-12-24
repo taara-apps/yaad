@@ -1,7 +1,7 @@
 //! The window: the ways around, the bar on top, and what each page shows.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -11,6 +11,7 @@ use gtk::{gio, glib};
 use yaad_library::Library;
 
 use crate::grid::{Cover, Did, Goal, Grid, Line, Tile, words};
+use crate::sense::Sense;
 use crate::settings::Settings;
 use crate::state::{Group, Item, MONTHS, Page, Read, State, Who, photos};
 use crate::thumbs::Thumbs;
@@ -108,8 +109,12 @@ pub struct Ui {
     /// What the models are doing, for Preferences.
     pub learning: RefCell<String>,
     pub learned: RefCell<Vec<Listener>>,
-    /// What knows faces is being downloaded.
-    pub fetch: crate::people::Fetch,
+    /// Knows what photos look like, for the search.
+    pub sense: Rc<Sense>,
+    /// Photos that a search found only by their looks.
+    looks: RefCell<HashSet<i64>>,
+    /// Networks that are being downloaded.
+    pub fetch: crate::get::Fetch,
     /// For Preferences: the download has begun or ended.
     pub fetching: RefCell<Option<Box<dyn Fn()>>>,
     memory: gio::MemoryMonitor,
@@ -144,6 +149,8 @@ impl Ui {
         let cache = glib::user_cache_dir().join("yaad");
         let thumbs = Thumbs::new(cache.join("thumbs"));
         let (tell, told) = async_channel::unbounded();
+        let (answer, answers) = async_channel::unbounded();
+        let sense = Sense::start(db.clone(), answer);
         let work = Work::start(db, cache, tell);
 
         let vertical = gtk::Orientation::Vertical;
@@ -361,6 +368,8 @@ impl Ui {
             learning: RefCell::default(),
             learned: RefCell::default(),
             undo: glib::WeakRef::new(),
+            sense,
+            looks: RefCell::default(),
             fetch: Default::default(),
             fetching: RefCell::default(),
             memory: gio::MemoryMonitor::dup_default(),
@@ -447,6 +456,14 @@ impl Ui {
                 me.heard(e);
             }
         });
+        let me = ui.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(said) = answers.recv().await {
+                if me.sense.heard(said) {
+                    me.later();
+                }
+            }
+        });
 
         let me = Rc::downgrade(&ui);
         ui.banner.connect_button_clicked(move |_| {
@@ -469,16 +486,28 @@ impl Ui {
         self.work.folder(&s.folder, s.watch);
     }
 
+    /// Tell the search what answers, and how close a photo must be.
+    pub fn send_sense(&self) {
+        let s = self.settings.borrow();
+        self.sense.set(crate::get::chosen(&s, crate::sense::JOB).filter(|s| s.here()), s.close);
+    }
+
     /// Tell the background which models are on.
     pub fn send_models(&self) {
+        self.send_sense();
         let s = self.settings.borrow();
         let on = crate::dialogs::models(&s).into_iter().filter(|m| s.jobs.values().any(|j| *j == m.id)).collect();
-        self.work.models(on, crate::eyes::Eyes::of(&s), Limits { plugged: s.plugged, cool: s.cool, threads: s.threads() });
+        let sense = crate::get::chosen(&s, crate::sense::JOB).filter(|s| s.here());
+        self.work.models(on, crate::eyes::Eyes::of(&s), sense, Limits { plugged: s.plugged, cool: s.cool, threads: s.threads() });
     }
 
     fn heard(self: &Rc<Self>, e: Event) {
         match e {
             Event::Changed => self.reload(),
+            Event::Scenes => {
+                self.sense.photos();
+                self.later();
+            }
             Event::Scanning(on) => {
                 self.scanning.set(on);
                 if on {
@@ -539,7 +568,12 @@ impl Ui {
         for f in self.learned.borrow().iter() {
             f(&now);
         }
+        // The search says when it doesn't know all photos yet.
+        let turn = self.learning.borrow().starts_with("Search") != now.starts_with("Search");
         self.learning.replace(now);
+        if turn && *self.page.borrow() == Page::Search {
+            self.later();
+        }
         if *self.page.borrow() == Page::People && self.state.borrow().people.is_empty() {
             self.later();
         }
@@ -554,7 +588,9 @@ impl Ui {
         };
         match read {
             Ok(all) => {
-                self.state.replace(State::new(all, &self.settings.borrow()));
+                let mut state = State::new(all, &self.settings.borrow());
+                state.sense = self.sense.clone();
+                self.state.replace(state);
                 self.nobody();
                 self.viewer.refresh();
                 self.later();
@@ -915,6 +951,7 @@ impl Ui {
         self.draw();
         if page == Page::Search {
             self.entry.grab_focus();
+            self.sense.ready();
         }
     }
 
@@ -1232,8 +1269,12 @@ impl Ui {
 
     fn found(&self) -> Rc<Vec<Rc<Item>>> {
         let page = self.page.borrow();
-        let search = if *page == Page::Search { self.asked() } else { String::new() };
-        let mut all = self.state.borrow().on(&page, &search);
+        if *page == Page::Search {
+            let found = self.state.borrow().find(&self.asked());
+            self.looks.replace(found.iter().filter(|f| f.0.rank == 1).map(|f| f.1.id()).collect());
+            return Rc::new(found.into_iter().map(|f| f.1).collect());
+        }
+        let mut all = self.state.borrow().on(&page, "");
         // Years and months are of the day a photo was taken.
         if *page == Page::Photos && self.group.get() == Group::All && self.settings.borrow().by_added {
             all.sort_by_key(|i| std::cmp::Reverse(i.photo.added));
@@ -1255,7 +1296,7 @@ impl Ui {
 
     fn mended(&self, text: &str) -> String {
         let state = self.state.borrow();
-        yaad_query::mend(text, &state.names, &state.words, |_| false)
+        yaad_query::mend(text, &state.names, &state.words, |w| self.sense.knows(w))
     }
 
     fn with_text(&self) -> Vec<Rc<Item>> {
@@ -1663,6 +1704,16 @@ impl Ui {
             flow.add(&save);
         }
         self.chips.append(&flow);
+        let left = self.learning.borrow();
+        if self.sense.is_on()
+            && let Some(left) = left.strip_prefix("Search: ")
+        {
+            let l = words(&format!("Yaad still reads your photos: {left}"), "sub");
+            l.set_margin_top(8);
+            l.set_margin_start(side);
+            l.set_margin_end(side);
+            self.chips.append(&l);
+        }
         if !text.eq_ignore_ascii_case(&typed) && !self.shown().is_empty() {
             let said = Wrap::new(side);
             said.set_margin_top(8);
@@ -1820,7 +1871,7 @@ impl Ui {
                         continue;
                     }
                     lines.push(Line::Heading { title: format!("Added {}", said_day(day)), sub: photos(l.len()), month: None });
-                    self.wall(&mut lines, &front, inner, &[]);
+                    self.wall(&mut lines, &front, inner, &[], None);
                     lines.push(Line::Space(28));
                 }
             }
@@ -1845,7 +1896,7 @@ impl Ui {
                     }
                     let sub = if places.is_empty() { photos(l.len()) } else { places.join(", ") };
                     lines.push(Line::Heading { title: format!("{} {y}", MONTHS[*m as usize - 1]), sub, month: Some((*y, *m)) });
-                    self.wall(&mut lines, front, inner, &[]);
+                    self.wall(&mut lines, front, inner, &[], None);
                     lines.push(Line::Space(28));
                 }
                 if self.room.get() == Room::Wide {
@@ -1901,7 +1952,7 @@ impl Ui {
                 let below = self.state.borrow().below(at);
                 let covers = below.iter().map(|(f, l)| cover(l, f.clone(), photos(l.len()), Goal::Folder(f.clone())));
                 self.covers(&mut lines, covers.collect(), inner, 200, 0.75);
-                self.wall(&mut lines, &shown, inner, &[]);
+                self.wall(&mut lines, &shown, inner, &[], None);
             }
             Page::Albums => {
                 lines.push(Line::Space(32));
@@ -1952,15 +2003,16 @@ impl Ui {
                     edit: who.map(Goal::Person).or(album.map(|a| Goal::Album(a.id))),
                 });
                 drop(state);
-                self.wall(&mut lines, &shown, inner, &[]);
+                self.wall(&mut lines, &shown, inner, &[], None);
             }
             Page::Search => {
-                let chips = yaad_query::read(&self.asked(), &self.state.borrow().names);
-                self.wall(&mut lines, &shown, inner, &chips);
+                let asked = self.asked();
+                let chips = yaad_query::read(&asked, &self.state.borrow().names);
+                self.wall(&mut lines, &shown, inner, &chips, yaad_query::scene(&asked, &chips));
             }
             _ => {
                 lines.push(Line::Space(24));
-                self.wall(&mut lines, &shown, inner, &[]);
+                self.wall(&mut lines, &shown, inner, &[], None);
             }
         }
         // Room for the bars that float over the end.
@@ -1971,7 +2023,7 @@ impl Ui {
         }
     }
 
-    fn wall(&self, lines: &mut Vec<Line>, items: &[Rc<Item>], width: i32, chips: &[yaad_query::Chip]) {
+    fn wall(&self, lines: &mut Vec<Line>, items: &[Rc<Item>], width: i32, chips: &[yaad_query::Chip], scene: Option<String>) {
         let state = self.state.borrow();
         let photos_page = *self.page.borrow() == Page::Photos;
         let phone = self.room.get() == Room::Phone;
@@ -1985,6 +2037,13 @@ impl Ui {
             .collect::<Vec<_>>()
             .join(", ");
         let (why, nothing): (Rc<str>, Rc<str>) = (why.into(), "".into());
+        let looks = self.looks.borrow();
+        let like: Rc<str> = scene.unwrap_or_default().into();
+        let why = |i: &Item| match () {
+            () if phone => nothing.clone(),
+            () if !chips.is_empty() && looks.contains(&i.id()) => like.clone(),
+            () => why.clone(),
+        };
         for band in self.placed(&photos, width, tall, gap).iter() {
             let tiles = band
                 .places
@@ -1997,7 +2056,7 @@ impl Ui {
                     width: p.width,
                     height: p.height,
                     stack: if photos_page { state.stacks.get(&i.id()).copied().unwrap_or(0) } else { 0 },
-                    why: if phone { nothing.clone() } else { why.clone() },
+                    why: why(i),
                 })
                 .collect();
             lines.push(Line::Photos { tiles, height: band.height, gap });
@@ -2225,7 +2284,14 @@ impl Ui {
         if !text.trim().is_empty() {
             let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).margin_top(48).margin_bottom(24).build();
             b.append(&gtk::Image::builder().icon_name("system-search-symbolic").pixel_size(48).margin_bottom(12).build());
-            for (t, c) in [(format!("No Results for “{text}”"), "section"), ("Try a name, a place, a month or a thing.".into(), "dim")] {
+            let asked = self.asked();
+            let scene = yaad_query::scene(&asked, &yaad_query::read(&asked, &self.state.borrow().names));
+            let says = if scene.is_some_and(|s| self.sense.waits(&s)) {
+                [("Looking…".to_owned(), "section"), (String::new(), "dim")]
+            } else {
+                [(format!("No Results for “{text}”"), "section"), ("Try a name, a place, a month or a thing.".into(), "dim")]
+            };
+            for (t, c) in says {
                 let l = words(&t, c);
                 l.set_xalign(0.5);
                 l.set_justify(gtk::Justification::Center);
@@ -2266,6 +2332,7 @@ impl Ui {
         if let Some(row) = crate::people::faces_row(self) {
             page.append(&row);
         }
+        let offer = crate::sense::offer(self);
         // Only ideas that find something here.
         let state = self.state.borrow();
         let mut ideas: Vec<String> = Vec::new();
@@ -2276,7 +2343,7 @@ impl Ui {
         if let Some(i) = state.live().last() {
             ideas.push(i.year.to_string());
         }
-        ideas.retain(|i| !state.on(&Page::Search, i).is_empty());
+        ideas.retain(|i| state.says(i));
         ideas.truncate(8);
         drop(state);
         if !ideas.is_empty() {
@@ -2291,6 +2358,9 @@ impl Ui {
             }
             b.append(&flow);
             page.append(&b);
+        }
+        if let Some(offer) = offer.filter(|_| !self.state.borrow().items.is_empty()) {
+            page.append(&offer);
         }
         self.note.append(&page);
     }

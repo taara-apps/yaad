@@ -359,6 +359,8 @@ const NEWS: &str = "<p>The first version. It has:</p>\
     <li>Albums, album groups, and smart albums that fill themselves</li>\
     <li>Search by date, season, colour, folder or name</li>\
     <li>JPEG, HEIC, AVIF and camera RAW, with a RAW and its JPEG as one photo</li>\
+    <li>People: the faces in your photos in groups, once you download what finds them</li>\
+    <li>Search in your own words, such as “dog in the snow”, with a download too</li>\
     <li>Models that you add yourself, for tags, captions and text</li>\
     </ul>";
 
@@ -404,6 +406,29 @@ pub fn group(page: &gtk::Box, title: &str) -> gtk::ListBox {
     list
 }
 
+/// A line to slide along, 0 to 100. `then` runs when it has stopped moving.
+pub fn slider(ui: &Rc<Ui>, name: &str, now: f64, set: fn(&mut Settings, f64), then: fn(&Rc<Ui>)) -> gtk::Widget {
+    let line = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 5.0);
+    line.set_value(now);
+    line.set_width_request(180);
+    line.set_draw_value(false);
+    named(&line, name);
+    let (me, waits) = (ui.clone(), Rc::new(Cell::new(0u32)));
+    line.connect_value_changed(move |l| {
+        set(&mut me.settings.borrow_mut(), l.value());
+        let mine = waits.get() + 1;
+        waits.set(mine);
+        let (me, waits) = (me.clone(), waits.clone());
+        glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
+            if waits.get() == mine {
+                me.settings.borrow().save();
+                then(&me);
+            }
+        });
+    });
+    line.upcast()
+}
+
 /// The pages of Preferences, in order.
 const TABS: [(&str, &str); 5] = [
     ("General", "yaad-general-symbolic"),
@@ -415,7 +440,8 @@ const TABS: [(&str, &str); 5] = [
 const MODELS: usize = 2;
 
 /// What people type for a setting that has another name.
-const ALSO: [(&str, &str); 11] = [
+const ALSO: [(&str, &str); 12] = [
+    ("Search in Your Own Words", "smart semantic meaning sentence siglip words"),
     ("People", "faces names persons family group recognition"),
     ("Check for Updates Automatically", "internet online network version"),
     ("Style", "dark mode light theme appearance colour color"),
@@ -734,7 +760,9 @@ fn fill_general(ui: &Rc<Ui>, page: &gtk::Box) {
 
 fn fill_smart(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
     let find = group(page, "Find");
-    find.append(&row("Search in Your Own Words", "Understands dates, seasons, colours and file names", None));
+    let to = go.clone();
+    let scenes = crate::get::switch(ui, "Search in Your Own Words", crate::sense::JOB, move || to(MODELS, Some(SEARCH)));
+    find.append(&row("Search in Your Own Words", "“Dog in the snow” finds the photo. It happens on this computer.", Some(&scenes)));
     let fuzzy = ui.settings.borrow().fuzzy;
     let me = ui.clone();
     let s = switch("Fuzzy Search", fuzzy, move |on| {
@@ -745,21 +773,8 @@ fn fill_smart(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
     find.append(&row("Fuzzy Search", "Finds “montain” as “mountain”", Some(&s)));
 
     let learning = group(page, "Learning");
-    let last = ui.settings.borrow().jobs.get(crate::eyes::JOB).cloned();
-    let pair = last.as_deref().and_then(crate::eyes::Pair::of).or(crate::eyes::PAIRS.iter().find(|p| p.here()));
-    let people: gtk::Widget = match pair.filter(|p| p.here()) {
-        Some(p) => {
-            let me = ui.clone();
-            switch("People", last.is_some(), move |on| crate::people::choose(&me, on.then_some(p)))
-        }
-        None => {
-            let b = gtk::Button::builder().label("Set Up…").build();
-            named(&b, "Set up People");
-            let go = go.clone();
-            b.connect_clicked(move |_| go(MODELS, Some(PEOPLE)));
-            b.upcast()
-        }
-    };
+    let to = go.clone();
+    let people = crate::get::switch(ui, "People", crate::eyes::JOB, move || to(MODELS, Some(PEOPLE)));
     learning.append(&row("People", "Groups faces so that you can name them. It happens on this computer.", Some(&people)));
     let change = gtk::Button::builder().label("Change…").build();
     let go = go.clone();
@@ -775,16 +790,16 @@ fn fill_smart(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
     learning.append(&row("Only When Plugged In", "Models read new photos when the charger is in", Some(&s)));
     let forget = gtk::Button::builder().label("Delete").css_classes(["danger"]).build();
     let me = ui.clone();
-    let faces = people.downcast::<gtk::Switch>().ok();
+    let on = [people, scenes].map(|w| w.downcast::<gtk::Switch>().ok());
     forget.connect_clicked(move |b| {
         let ask = adw::AlertDialog::builder()
             .heading("Delete What Yaad Has Learned?")
-            .body("All tags, captions and text go. So do all faces, and the names you gave to people. The models are turned off, and have to read every photo again. Your photos stay.")
+            .body("All tags, captions and text go, and what search knows about your photos. So do all faces, and the names you gave to people. The models are turned off, and have to read every photo again. Your photos stay.")
             .build();
         ask.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
         ask.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
         ask.set_close_response("cancel");
-        let (me, button, faces) = (me.clone(), b.clone(), faces.clone());
+        let (me, button, on) = (me.clone(), b.clone(), on.clone());
         ask.connect_response(Some("delete"), move |_, _| {
             // Off first: otherwise they would start again at once.
             me.settings.borrow_mut().jobs.clear();
@@ -792,14 +807,14 @@ fn fill_smart(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
             me.send_models();
             me.work.forget(None);
             me.work.forget_faces();
-            faces.iter().for_each(|s| s.set_active(false));
+            on.iter().flatten().for_each(|s| s.set_active(false));
             button.set_label("Deleted");
         });
         ask.present(Some(b));
     });
     learning.append(&row(
         "What Yaad Has Learned",
-        "Deletes tags, captions, text, faces and names, and turns the models off. Your photos stay.",
+        "Deletes tags, captions, text, faces, names and what search knows, and turns the models off. Your photos stay.",
         Some(forget.upcast_ref()),
     ));
 }
@@ -871,8 +886,9 @@ const JOBS: [(&str, &str, &str, Does); 3] = [
     ("text", "Text in Photos", "Reads receipts, notes and signs", Does::Text),
     ("captions", "Captions", "Describes each photo in a sentence", Does::Caption),
 ];
-/// The page of the networks that know faces.
+/// The pages of the networks that Yaad can download.
 const PEOPLE: usize = JOBS.len();
+const SEARCH: usize = JOBS.len() + 1;
 
 /// Every model that can be chosen.
 pub fn models(s: &Settings) -> Vec<Pack> {
@@ -892,18 +908,28 @@ fn fill_models(ui: &Rc<Ui>, page: &gtk::Box, job: Option<usize>, go: &Go) {
             page.append(&to_all(again.clone()));
             crate::people::fill(ui, page, move || again(Some(PEOPLE)));
         }
+        Some(SEARCH) => {
+            page.append(&to_all(again.clone()));
+            crate::sense::fill(ui, page, move || again(Some(SEARCH)));
+        }
         Some(job) => one_job(ui, page, &all, job, again),
     }
 }
 
 fn every_job(ui: &Rc<Ui>, page: &gtk::Box, all: &[Pack], again: impl Fn(Option<usize>) + Clone + 'static) {
     let list = group(page, "Model for Each Job");
-    let faces = gtk::Button::builder().label("Change…").build();
-    named(&faces, "Change People");
-    let go = again.clone();
-    faces.connect_clicked(move |_| go(Some(PEOPLE)));
-    let now = crate::people::chosen(ui);
-    list.append(&row("People", &format!("{now}. Finds faces and puts them in groups."), Some(faces.upcast_ref())));
+    let sets = [
+        ("Search", crate::sense::JOB, "Understands the words that you type", SEARCH),
+        ("People", crate::eyes::JOB, "Finds faces and puts them in groups", PEOPLE),
+    ];
+    for (name, job, about, to) in sets {
+        let change = gtk::Button::builder().label("Change…").build();
+        named(&change, &format!("Change {name}"));
+        let go = again.clone();
+        change.connect_clicked(move |_| go(Some(to)));
+        let now = crate::get::chosen(&ui.settings.borrow(), job).map_or("Off", |s| s.name);
+        list.append(&row(name, &format!("{now}. {about}."), Some(change.upcast_ref())));
+    }
     for (n, (key, name, about, _)) in JOBS.iter().enumerate() {
         let now = ui.settings.borrow().jobs.get(*key).and_then(|id| all.iter().find(|m| m.id == *id)).map_or("Off", |m| &m.name).to_owned();
         let change = gtk::Button::builder().label("Change…").build();

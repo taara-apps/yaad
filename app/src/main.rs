@@ -4,10 +4,12 @@
 mod dialogs;
 mod eyes;
 mod gentle;
+mod get;
 mod grid;
 mod look;
 mod people;
 mod photo;
+mod sense;
 mod settings;
 mod state;
 mod thumbs;

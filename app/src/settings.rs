@@ -27,6 +27,8 @@ pub struct Settings {
     pub alike: f64,
     /// The smallest face to show: `tiny`, `medium` or `large`.
     pub face: String,
+    /// How close a photo must be to the words of a search, 0 to 100.
+    pub close: f64,
     /// Another app on this computer that has a model.
     pub server: String,
     pub server_model: String,
@@ -58,6 +60,7 @@ impl Default for Settings {
             jobs: BTreeMap::new(),
             alike: 60.0,
             face: "medium".into(),
+            close: 50.0,
             server: "http://localhost:11434".into(),
             server_model: String::new(),
             fuzzy: true,
@@ -79,14 +82,17 @@ fn file() -> PathBuf {
 impl Settings {
     /// How many parts of the processor a model may use.
     pub fn threads(&self) -> usize {
-        let c = Computer::here();
+        self.level().threads(&Computer::here())
+    }
+
+    /// What was chosen for this computer, by Yaad or by a person.
+    pub fn level(&self) -> Level {
         match self.power.as_str() {
             "light" => Level::Light,
             "standard" => Level::Standard,
             "best" => Level::Best,
-            _ => Level::of(&c),
+            _ => Level::of(&Computer::here()),
         }
-        .threads(&c)
     }
 
     pub fn load() -> Settings {

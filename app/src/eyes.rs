@@ -10,6 +10,7 @@ use yaad_library::{Ask, Found, Library};
 use yaad_models::Net;
 use yaad_thumb::Pixels;
 
+use crate::get::Set;
 use crate::settings::Settings;
 
 /// The job in the settings.
@@ -17,22 +18,13 @@ pub const JOB: &str = "people";
 
 /// Two networks that work together: one finds faces, one knows them apart.
 pub struct Pair {
-    /// What the settings and the library call it. No folder of a model can
-    /// have this name.
-    pub id: &'static str,
-    pub name: &'static str,
-    pub about: &'static str,
-    /// Who made it, and what it allows.
-    pub terms: &'static str,
+    pub set: Set,
     kind: Kind,
     /// How alike two faces of one person are. Measured on LFW: at this limit,
     /// 99.8 % of the faces were in the right group.
     limit: f32,
-    file: &'static str,
-    get: Wanted<'static>,
 }
 
-/// Fixed versions, so that their sums are known.
 const FINDER: (&str, Wanted) = (
     "yunet-2023mar.onnx",
     Wanted {
@@ -42,67 +34,52 @@ const FINDER: (&str, Wanted) = (
     },
 );
 
-pub const PAIRS: [Pair; 2] = [
+pub static PAIRS: [Pair; 2] = [
     Pair {
-        id: "@sface",
-        name: "YuNet + SFace",
-        about: "Quick on every computer",
-        terms: "From OpenCV on Hugging Face. MIT and Apache 2.0 licences.",
+        set: Set {
+            job: JOB,
+            id: "@sface",
+            name: "YuNet + SFace",
+            about: "Quick on every computer",
+            terms: "From OpenCV on Hugging Face. MIT and Apache 2.0 licences.",
+            files: &[
+                FINDER,
+                (
+                    "sface-2021dec.onnx",
+                    Wanted {
+                        from: "https://huggingface.co/opencv/face_recognition_sface/resolve/3d7082438a6e4551e840c9b2bb60b71e8da4b524/face_recognition_sface_2021dec.onnx",
+                        size: 38_696_353,
+                        sum: "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+                    },
+                ),
+            ],
+        },
         kind: Kind::SFace,
         limit: 0.45,
-        file: "sface-2021dec.onnx",
-        get: Wanted {
-            from: "https://huggingface.co/opencv/face_recognition_sface/resolve/3d7082438a6e4551e840c9b2bb60b71e8da4b524/face_recognition_sface_2021dec.onnx",
-            size: 38_696_353,
-            sum: "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
-        },
     },
     Pair {
-        id: "@auraface",
-        name: "YuNet + AuraFace",
-        about: "Larger and much slower, for a strong computer",
-        terms: "From OpenCV and fal on Hugging Face. MIT and Apache 2.0 licences.",
+        set: Set {
+            job: JOB,
+            id: "@auraface",
+            name: "YuNet + AuraFace",
+            about: "Larger and much slower, for a strong computer",
+            terms: "From OpenCV and fal on Hugging Face. MIT and Apache 2.0 licences.",
+            files: &[
+                FINDER,
+                (
+                    "auraface-v1.onnx",
+                    Wanted {
+                        from: "https://huggingface.co/fal/AuraFace-v1/resolve/af6d057c9b0ec4071d4c49c80e3539258798b609/glintr100.onnx",
+                        size: 260_694_151,
+                        sum: "a7933ea5330113b01c9b60351d8f4c33003f145d8470ac5f0e52ee2effe25c60",
+                    },
+                ),
+            ],
+        },
         kind: Kind::AuraFace,
         limit: 0.40,
-        file: "auraface-v1.onnx",
-        get: Wanted {
-            from: "https://huggingface.co/fal/AuraFace-v1/resolve/af6d057c9b0ec4071d4c49c80e3539258798b609/glintr100.onnx",
-            size: 260_694_151,
-            sum: "a7933ea5330113b01c9b60351d8f4c33003f145d8470ac5f0e52ee2effe25c60",
-        },
     },
 ];
-
-fn dir() -> PathBuf {
-    gtk::glib::user_data_dir().join("yaad/faces")
-}
-
-impl Pair {
-    pub fn of(id: &str) -> Option<&'static Pair> {
-        PAIRS.iter().find(|p| p.id == id)
-    }
-
-    /// What has to be downloaded, and where it goes.
-    pub fn parts(&self) -> [(Wanted<'static>, PathBuf); 2] {
-        [(FINDER.1, dir().join(FINDER.0)), (self.get, dir().join(self.file))]
-    }
-
-    pub fn size(&self) -> u64 {
-        FINDER.1.size + self.get.size
-    }
-
-    pub fn here(&self) -> bool {
-        self.parts().iter().all(|(w, at)| yaad_fetch::there(w, at))
-    }
-
-    /// Take its file off the disk. The finder goes with the last one.
-    pub fn remove(&self) {
-        let _ = std::fs::remove_file(dir().join(self.file));
-        if !PAIRS.iter().any(Pair::here) {
-            let _ = std::fs::remove_file(dir().join(FINDER.0));
-        }
-    }
-}
 
 /// The pair that is on, with what the person chose for it.
 #[derive(Clone, Copy)]
@@ -128,7 +105,8 @@ pub fn least(s: &Settings) -> f64 {
 
 impl Eyes {
     pub fn of(s: &Settings) -> Option<Eyes> {
-        let pair = Pair::of(s.jobs.get(JOB)?).filter(|p| p.here())?;
+        let id = s.jobs.get(JOB)?;
+        let pair = PAIRS.iter().find(|p| p.set.id == id && p.set.here())?;
         // 60 is in the settings when nobody has moved it.
         let limit = pair.limit + (s.alike.clamp(0.0, 100.0) - 60.0) as f32 * 0.004;
         Some(Eyes { pair, limit, least: least(s) })
@@ -152,7 +130,7 @@ const PIXELS: f32 = 20.0;
 
 impl Open {
     pub fn new(pair: &Pair, threads: usize) -> Result<Open, String> {
-        let [(_, finder), (_, knower)] = pair.parts();
+        let [finder, knower] = pair.set.paths();
         let find = || Net::any_size(&finder, threads);
         Ok(Open { find: [find()?, find()?], know: Net::open(&knower, threads)?, kind: pair.kind })
     }
@@ -195,7 +173,7 @@ pub fn group(lib: &mut Library, eyes: &Eyes, anew: bool) -> Result<(), yaad_libr
         lib.doubt()?;
     }
     let (all, small): (Vec<_>, Vec<_>) = lib
-        .likeness(eyes.pair.id)?
+        .likeness(eyes.pair.set.id)?
         .into_iter()
         .partition(|l| l.face.person.is_some() || (l.face.sure >= SURE && size(&l.face.place) >= eyes.least));
     let known: Vec<Known> = all
@@ -302,14 +280,14 @@ mod tests {
         l.put(&(1..=5).map(photo).collect::<Vec<_>>()).unwrap();
         let near = |a: f32, big: f64| Found { place: [0.1, 0.1, big, big], sure: 0.9, numbers: vec![a.cos(), a.sin()] };
         for (id, a, big) in [(1, 0.0, 0.2), (2, 0.1, 0.2), (3, 1.15, 0.2), (4, 0.05, 0.01)] {
-            l.set_faces(id, PAIRS[0].id, &[near(a, big)]).unwrap();
+            l.set_faces(id, PAIRS[0].set.id, &[near(a, big)]).unwrap();
         }
         let eyes = Eyes { pair: &PAIRS[0], limit: 0.5, least: 0.04 };
         group(&mut l, &eyes, false).unwrap();
         let who = |l: &Library| l.faces().unwrap().iter().map(|f| (f.person, f.group)).collect::<Vec<_>>();
         assert_eq!(who(&l), [(None, Some(1)), (None, Some(1)), (None, Some(3)), (None, None)]);
         let p = l.name(&[1, 2], "Asha").unwrap();
-        l.set_faces(5, PAIRS[0].id, &[near(0.02, 0.2)]).unwrap();
+        l.set_faces(5, PAIRS[0].set.id, &[near(0.02, 0.2)]).unwrap();
         group(&mut l, &eyes, false).unwrap();
         assert_eq!(who(&l)[4], (Some(p), None), "a new face joins by itself");
         assert_eq!(l.asks().unwrap().iter().map(|a| (a.group, a.person)).collect::<Vec<_>>(), [(3, p)]);

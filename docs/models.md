@@ -44,6 +44,29 @@ somebody else, open the person, select the photo and press "Not …": that face 
 Faces, names and answers are in `~/.local/share/yaad/library.db`, and Smart Features → What Yaad Has
 Learned deletes all of them.
 
+## Search in your own words
+
+"Dog in the snow" can find a photo that nobody described. One network looks at each photo once, in
+the background, and another one reads what you type. The search page offers the download, and
+Preferences → Models → Search has the choices:
+
+| | Download | Licence |
+| --- | --- | --- |
+| [SigLIP 2 Base](https://huggingface.co/onnx-community/siglip2-base-patch32-256-ONNX) | 358 MB | Apache 2.0 |
+| [SigLIP 2 Base, Fine](https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX) sees smaller things, with about four times the work for each photo | 351 MB | Apache 2.0 |
+
+They need ONNX Runtime (see below). The files come from huggingface.co after you press the button, are
+checked in the same way, and go to `~/.local/share/yaad/search/`. Photos and searches stay on this
+computer.
+
+- Dates, people and places still have to be right: "Bruno at the beach 2025" shows only photos of
+  Bruno from 2025.
+- Photos where a name, tag or caption has the word come first, then those that look like it.
+- Match, on the same page in Preferences, sets how close a photo must be.
+- It understands English best.
+
+Yaad keeps 768 bytes for each photo in `library.db`. What Yaad Has Learned deletes them.
+
 ## Making one
 
 A folder with letters, digits, `-` and `_` in its name (at most 64), holding `model.json`:

@@ -7,6 +7,7 @@ use gtk::glib;
 use yaad_library::{Album, Ask, Face, Library, Photo};
 use yaad_query::{Chip, Facts, Names};
 
+use crate::sense::Sense;
 use crate::settings::Settings;
 use crate::thumbs::Key;
 
@@ -140,8 +141,8 @@ impl Item {
         format!("{what}, {}{raw}{loved}", self.date())
     }
 
-    pub fn has(&self, chips: &[Chip]) -> bool {
-        let facts = Facts {
+    fn facts(&self) -> Facts<'_> {
+        Facts {
             year: self.year,
             month: self.month,
             south: self.south,
@@ -151,8 +152,11 @@ impl Item {
             colours: &self.colours,
             types: if self.has_raw() { &["RAW"] } else { &[] },
             words: &self.words,
-        };
-        !chips.is_empty() && chips.iter().all(|c| yaad_query::matches(c, &facts))
+        }
+    }
+
+    pub fn has(&self, chips: &[Chip]) -> bool {
+        !chips.is_empty() && chips.iter().all(|c| yaad_query::matches(c, &self.facts()))
     }
 
     fn seconds(&self) -> i64 {
@@ -243,6 +247,14 @@ pub enum Group {
     All,
 }
 
+/// Why a search found a photo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Why {
+    /// 2: something says so. 1: it looks like it. 0: a part of a word.
+    pub rank: u8,
+    score: f32,
+}
+
 /// Everything the library holds, in memory.
 #[derive(Default)]
 pub struct State {
@@ -265,6 +277,8 @@ pub struct State {
     pub stacks: HashMap<i64, usize>,
     /// The others.
     pub behind: HashSet<i64>,
+    /// Knows what photos look like.
+    pub sense: std::rc::Rc<Sense>,
 }
 
 impl State {
@@ -356,11 +370,47 @@ impl State {
     }
 
     pub fn in_album(&self, a: &Album) -> Vec<std::rc::Rc<Item>> {
-        let chips = a.query.as_ref().map(|q| yaad_query::read(q, &self.names));
-        self.live()
-            .filter(|i| chips.as_ref().map_or_else(|| i.ids().any(|id| a.photos.contains(&id)), |c| i.has(c)))
-            .cloned()
-            .collect()
+        match &a.query {
+            // The newest first, as in other albums.
+            Some(q) => self.look_for(q, true).into_iter().map(|f| f.1).collect(),
+            None => self.live().filter(|i| i.ids().any(|id| a.photos.contains(&id))).cloned().collect(),
+        }
+    }
+
+    /// What a search finds, and why: because somebody or something says so, or
+    /// because of what it looks like. In the order of the library.
+    fn look_for(&self, text: &str, album: bool) -> Vec<(Why, std::rc::Rc<Item>)> {
+        let chips = yaad_query::read(text, &self.names);
+        let near = yaad_query::scene(text, &chips).and_then(|s| self.sense.near(&s, album));
+        let Some(near) = near else {
+            let why = Why { rank: 2, score: 0.0 };
+            return self.live().filter(|i| i.has(&chips)).map(|i| (why, i.clone())).collect();
+        };
+        let why = |i: &Item| {
+            let facts = i.facts();
+            let score = i.ids().filter_map(|id| near.get(&id)).copied().max_by(f32::total_cmp);
+            if i.has(&chips) {
+                let sure = chips.iter().all(|c| yaad_query::sure(c, &facts));
+                return Some(Why { rank: if sure { 2 } else { 0 }, score: score.unwrap_or(0.0) });
+            }
+            // A date or a person has to be right all the same.
+            let fits = || chips.iter().filter(|c| !yaad_query::looks(c)).all(|c| yaad_query::matches(c, &facts));
+            score.filter(|_| fits()).map(|score| Why { rank: 1, score })
+        };
+        self.live().filter_map(|i| Some((why(i)?, i.clone()))).collect()
+    }
+
+    /// Does somebody or something say this of a photo? Asks no network.
+    pub fn says(&self, text: &str) -> bool {
+        let chips = yaad_query::read(text, &self.names);
+        self.live().any(|i| i.has(&chips))
+    }
+
+    /// The best first. Those that are as good stay in the order of the library.
+    pub fn find(&self, text: &str) -> Vec<(Why, std::rc::Rc<Item>)> {
+        let mut all = self.look_for(text, false);
+        all.sort_by(|(a, _), (b, _)| b.rank.cmp(&a.rank).then(b.score.total_cmp(&a.score)));
+        all
     }
 
     pub fn person(&self, who: Who) -> Option<&Person> {
@@ -423,10 +473,7 @@ impl State {
             }
             Page::Album(a) => self.album(*a).map(|a| self.in_album(a)).unwrap_or_default(),
             Page::Trash => self.items.iter().filter(|i| i.photo.trashed.is_some()).cloned().collect(),
-            Page::Search => {
-                let chips = yaad_query::read(search, &self.names);
-                pick(&|i| i.has(&chips))
-            }
+            Page::Search => self.find(search).into_iter().map(|f| f.1).collect(),
             Page::Folder(at) => pick(&|i| self.folders(i) == *at),
             Page::Things | Page::People | Page::Library | Page::Albums => Vec::new(),
         }
@@ -552,5 +599,24 @@ mod tests {
         assert_eq!(make(&photos).len(), 3);
         photos[2].trashed = Some(5);
         assert_eq!(make(&photos).len(), 2);
+    }
+
+    #[test]
+    fn what_is_said_comes_before_what_it_looks_like() {
+        let mut s = State::default();
+        let paths = ["/p/card.jpg", "/p/1.jpg", "/p/car.jpg", "/p/2.jpg", "/p/3.jpg"];
+        for (id, path) in (1..).zip(paths) {
+            let p = photo(id, path, "", if id == 4 { "2025-05-01 10:00:00" } else { "2026-01-01 10:00:00" });
+            s.items.push(std::rc::Rc::new(Item::new(p, &Default::default(), "/p".as_ref())));
+        }
+        let ids = |s: &State, q: &str| s.find(q).iter().map(|f| f.1.id()).collect::<Vec<_>>();
+        assert_eq!(ids(&s, "car"), [1, 3]);
+        s.sense.set(Some(&crate::sense::SETS[0]), 50.0);
+        assert_eq!(ids(&s, "car"), [1, 3], "no answer yet");
+        s.sense.heard(crate::sense::Said::Found("car".into(), Some(vec![(2, 0.1), (4, 0.12)])));
+        assert_eq!(ids(&s, "car"), [3, 4, 2, 1]);
+        assert_eq!(ids(&s, "car 2026"), [3, 2, 1], "a year is a fact");
+        let album = Album { id: 1, name: String::new(), query: Some("car".into()), group: String::new(), photos: HashSet::new() };
+        assert_eq!(s.in_album(&album).iter().map(|i| i.id()).collect::<Vec<_>>(), [1, 2, 3, 4]);
     }
 }
