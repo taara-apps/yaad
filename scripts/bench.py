@@ -9,7 +9,7 @@ ImageMagick and Python's Pillow and piexif) with a home of its own: your photos
 and settings are not touched. The goals below are for a computer with four
 cores and no graphics card. Each result between "full" and "none" counts in part.
 """
-import io, os, random, re, shutil, signal, subprocess as sp, sys, time
+import io, os, random, re, shutil, signal, sqlite3, subprocess as sp, sys, time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -20,13 +20,15 @@ PHOTOS = 20_000
 #        name                                              unit  full   none  points
 GOALS = {
     "first":  ("20,000 new photos: found and looked at",   "s",    90,   240,  10),
-    "start":  ("start until the photos are there",         "s",   1.0,   4.0,  15),
+    "start":  ("start until the photos are there",         "s",   1.0,   4.0,  10),
     "idle":   ("processor use when nothing happens",       "%",   0.2,   3.0,  10),
-    "memory": ("memory after a long scroll",               "MB",  350,   900,  15),
-    "scroll": ("work for a frame while scrolling, p95",    "ms", 16.7,  50.0,  15),
+    "memory": ("most memory ever used, after all of this",  "MB",  350,   900,  15),
+    "scroll": ("work for a frame while scrolling, p95",    "ms", 16.7,  50.0,  10),
     "empty":  ("empty places 0.5 s after a fast scroll",   "%",     0,    20,  10),
     "resize": ("longest wait while the window is resized", "ms",  100,   600,  10),
     "search": ("longest wait while typing a search",       "ms",  100,   600,  10),
+    "mark":   ("longest wait after making a favourite",    "ms",  100,   600,   5),
+    "jump":   ("from a click on a year to its photos",     "ms",  700,  2500,   5),
     "open":   ("a 24 megapixel photo is sharp",            "ms",  500,  2000,   5),
 }
 PAGE, MISSING = bytes((241, 243, 245)), bytes((228, 232, 235))
@@ -135,6 +137,16 @@ def photos_there(app):
     return 30
 
 
+def still(app, seconds):
+    """Milliseconds until the picture is the final one, with no photo missing."""
+    began, shots = time.time(), []
+    while time.time() - began < seconds:
+        now = time.time()
+        shots.append((now, app.shot().crop((290, 80, W - 70, H - 20)).tobytes()))
+    done = next(t for t, s in shots if s == shots[-1][1])
+    return (done - began) * 1000
+
+
 def measure(base):
     got = {}
     photos, home = base / "photos", base / "home"
@@ -152,6 +164,10 @@ def measure(base):
     app.quiet()
     got["first"] = time.time() - app.began - 1
     app.stop()
+    db = sqlite3.connect(home / ".local/share/yaad/library.db")
+    there = db.execute("SELECT count(*), count(hash) FROM photos WHERE NOT missing").fetchone()
+    if there != (PHOTOS + 1, PHOTOS + 1):
+        sys.exit(f"Only {there} of {PHOTOS + 1} photos were found and looked at")
 
     starts = []
     for _ in range(3):
@@ -181,8 +197,6 @@ def measure(base):
     frames = sorted(t for w, k, t in app.times(since) if k == "frame")
     got["scroll"] = frames[int(len(frames) * 0.95)]
     got["empty"] = max(empty)
-    got["memory"] = int(re.search(r"VmRSS:\s+(\d+)", Path(f"/proc/{app.p.pid}/status").read_text())[1]) / 1024
-
     since = time.time()
     for i in range(30):
         app.x("windowsize", app.w, W + i * 8, H)
@@ -199,6 +213,22 @@ def measure(base):
     time.sleep(1)
     got["search"] = max(t for _, k, t in app.times(since) if k in ("draw", "frame"))
     app.shot().save(base / "search.png")
+    app.x("key", "Escape")
+    time.sleep(1)
+
+    app.x("mousemove", "--window", app.w, W - 32, 480, "click", 1)  # a year on the right
+    got["jump"] = still(app, 3)
+    app.shot().save(base / "jump.png")
+
+    app.x("mousemove", "--window", app.w, 420, 350, "click", 1)
+    time.sleep(1)
+    since = time.time()
+    app.x("key", "f")
+    time.sleep(1)
+    app.x("key", "f")
+    time.sleep(1)
+    got["mark"] = max(t for _, k, t in app.times(since) if k in ("change", "reload", "draw", "frame"))
+    got["memory"] = int(re.search(r"VmHWM:\s+(\d+)", Path(f"/proc/{app.p.pid}/status").read_text())[1]) / 1024
     app.stop()
 
     app.start()
