@@ -195,8 +195,9 @@ pub fn words(text: &str) -> Vec<String> {
 
 /// Fuzzy search: a word nobody knows becomes the nearest one that is known.
 /// "montain" becomes "mountain". `known` holds the words that captions, texts
-/// and file names use. Returns the text unchanged when nothing is wrong.
-pub fn mend(text: &str, names: &Names, known: &std::collections::HashSet<String>) -> String {
+/// and file names use; `right` may know more words that are no mistakes.
+/// Returns the text unchanged when nothing is wrong.
+pub fn mend(text: &str, names: &Names, known: &std::collections::HashSet<String>, right: impl Fn(&str) -> bool) -> String {
     let named: Vec<String> =
         [&names.people, &names.places, &names.things].into_iter().flatten().flat_map(|n| split(n)).collect();
     let mut own: Vec<&str> = named.iter().map(String::as_str).collect();
@@ -211,13 +212,14 @@ pub fn mend(text: &str, names: &Names, known: &std::collections::HashSet<String>
     for part in text.split_inclusive(char::is_whitespace) {
         let word = part.trim_end();
         let l = word.to_lowercase();
-        let right = l.chars().count() < 3
+        let fine = l.chars().count() < 3
             || !l.chars().all(char::is_alphabetic)
             || SMALL.contains(&l.as_str())
             || own.contains(&l.as_str())
             || own.contains(&other_number(&l).as_str())
-            || known.contains(&l);
-        let better = if right {
+            || known.contains(&l)
+            || right(&l);
+        let better = if fine {
             None
         } else {
             let a = near(&l, own.iter().copied(), 0.0);
@@ -327,6 +329,39 @@ pub fn read(text: &str, names: &Names) -> Vec<Chip> {
     chips
 }
 
+/// Is this chip about how a photo looks? A network that knows meanings can
+/// find that too, while a date or a person is a fact.
+pub fn looks(chip: &Chip) -> bool {
+    matches!(chip.kind, Kind::Thing | Kind::Word | Kind::Colour)
+}
+
+/// What a photo should look like, in the words of the search: "dog in the
+/// snow" of "Bruno's dog in the snow 2025". None if the search is only about
+/// facts and colours, or has a number or a code in it, as names of files do.
+pub fn scene(text: &str, chips: &[Chip]) -> Option<String> {
+    let words = split(text);
+    let code = |w: &str| w.contains('_') || w.contains(char::is_alphabetic) && w.contains(|c: char| c.is_ascii_digit());
+    if text.split_whitespace().any(code) || !chips.iter().any(|c| looks(c) && c.kind != Kind::Colour) {
+        return None;
+    }
+    let small = |w: &&str| SMALL.contains(w);
+    let mut out: Vec<&str> = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        if chips.iter().any(|c| !looks(c) && c.words.contains(&i)) {
+            // "with Asha": without her, "with" has nothing to say.
+            while out.last().is_some_and(small) {
+                out.pop();
+            }
+        } else if !(out.is_empty() && small(&w.as_str())) {
+            out.push(w);
+        }
+    }
+    while out.last().is_some_and(small) {
+        out.pop();
+    }
+    Some(out.join(" ")).filter(|s| !s.is_empty())
+}
+
 /// Does a photo have this?
 pub fn matches(chip: &Chip, photo: &Facts) -> bool {
     let has = |list: &[String]| list.iter().any(|x| x.eq_ignore_ascii_case(&chip.value));
@@ -365,6 +400,15 @@ pub fn matches(chip: &Chip, photo: &Facts) -> bool {
         }
     };
     fits || said()
+}
+
+/// Does somebody or something say so in a whole word? "Car" is in "card", but
+/// that is no reason to show it first.
+pub fn sure(chip: &Chip, photo: &Facts) -> bool {
+    matches(chip, photo)
+        && (chip.kind != Kind::Word
+            || says(&photo.words.to_lowercase(), &chip.value)
+            || photo.people.iter().any(|n| split(n).contains(&chip.value)))
 }
 
 /// Is this word there, as a word of its own?
@@ -490,7 +534,7 @@ mod tests {
     #[test]
     fn mends_words() {
         let known = ["kettle".to_owned(), "lane".to_owned()].into();
-        let m = |t: &str| mend(t, &names(), &known);
+        let m = |t: &str| mend(t, &names(), &known, |_| false);
         assert_eq!(m("brunno at the beech"), "bruno at the beach");
         assert_eq!(m("montain"), "mountain");
         assert_eq!(m("ketle"), "kettle");
@@ -509,7 +553,7 @@ mod tests {
         assert!(matches(c, &Facts { types: &["RAW"], ..Facts::default() }));
         assert!(matches(c, &Facts { words: "raw fish", ..Facts::default() }));
         assert!(!matches(c, &Facts { words: "drawing.jpg", ..Facts::default() }));
-        assert_eq!(mend("raw", &names(), &["rain".to_owned()].into()), "raw");
+        assert_eq!(mend("raw", &names(), &["rain".to_owned()].into(), |_| false), "raw");
     }
 
     #[test]
@@ -523,10 +567,23 @@ mod tests {
     #[test]
     fn one_or_many() {
         let names = Names { things: vec!["Bird".into(), "Clouds".into()], ..Names::default() };
-        assert_eq!(mend("birds", &names, &Default::default()), "birds");
+        assert_eq!(mend("birds", &names, &Default::default(), |_| false), "birds");
         for (typed, value) in [("birds", "Bird"), ("bird", "Bird"), ("cloud", "Clouds")] {
             let chips = read(typed, &names);
             assert_eq!((chips.len(), chips[0].kind, chips[0].value.as_str()), (1, Kind::Thing, value));
         }
+    }
+
+    #[test]
+    fn a_scene_is_what_can_be_seen() {
+        let of = |t: &str| scene(t, &read(t, &names()));
+        let is = |t: &str| of(t).unwrap_or_default();
+        assert_eq!(is("Bruno at the beach in summer"), "beach");
+        assert_eq!(is("dog with Asha in the snow 2025"), "dog in the snow");
+        assert_eq!(is("boat in the mist"), "boat in the mist");
+        assert_eq!(is("yellow car"), "yellow car");
+        assert_eq!(of("something yellow"), None, "colours are known already");
+        assert_eq!(of("Bruno 2025"), None);
+        assert_eq!(of("IMG_2034 beach"), None, "that is the name of a file");
     }
 }

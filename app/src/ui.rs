@@ -1255,7 +1255,7 @@ impl Ui {
 
     fn mended(&self, text: &str) -> String {
         let state = self.state.borrow();
-        yaad_query::mend(text, &state.names, &state.words)
+        yaad_query::mend(text, &state.names, &state.words, |_| false)
     }
 
     fn with_text(&self) -> Vec<Rc<Item>> {
