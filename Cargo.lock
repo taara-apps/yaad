@@ -4002,6 +4002,7 @@ dependencies = [
  "yaad-faces",
  "yaad-fetch",
  "yaad-film",
+ "yaad-import",
  "yaad-layout",
  "yaad-library",
  "yaad-meaning",
@@ -4032,6 +4033,7 @@ dependencies = [
  "yaad-faces",
  "yaad-fetch",
  "yaad-film",
+ "yaad-import",
  "yaad-layout",
  "yaad-meaning",
  "yaad-memory",
@@ -4082,6 +4084,13 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "gstreamer",
  "gstreamer-app",
+]
+
+[[package]]
+name = "yaad-import"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

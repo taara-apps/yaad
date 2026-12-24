@@ -28,6 +28,8 @@ const HELP: &str = "Yaad's bricks, one at a time.
   yaad-brick remove SEG FILL THING PHOTO TO   a copy without them; FILL is MI-GAN
   yaad-brick edit PHOTO TO WHAT=N…  a changed copy: light, contrast, colour, warmth
                                     (-50 to 50), auto=1, turn=1, straighten, ratio
+  yaad-brick safe FILE TO           a photo or video that doesn't say where it was taken
+  yaad-brick import FROM TO         copies new photos into a folder for each month
   yaad-brick fetch URL SIZE SUM TO  downloads a file whose size and SHA-256 are known
   yaad-brick computer               which models suit this computer
   yaad-brick update                 is there a newer Yaad? (asks github.com)
@@ -184,6 +186,31 @@ fn run(args: &[&str]) -> Result<(), String> {
             let img = make(photo, u32::MAX)?;
             let new = e.apply(&img, yaad_edit::Balance::of(&yaad_thumb::fit(img.clone(), 512)));
             std::fs::write(to, dressed(yaad_thumb::jpeg(&new)?, photo)).map_err(|e| e.to_string())?;
+        }
+        ["safe", from, to] => {
+            let (from, to) = (Path::new(from), Path::new(to));
+            if yaad_scan::film::is(from) {
+                yaad_copy::film::without_place(from, to)?;
+            } else {
+                let bytes = yaad_copy::without_place(from).ok_or("it isn't a JPEG, PNG or WebP that can be taken apart")?;
+                std::fs::write(to, bytes).map_err(|e| e.to_string())?;
+            }
+        }
+        ["import", from, to] => {
+            let (files, _) = yaad_scan::walk(Path::new(from));
+            let mut have = std::collections::HashMap::<_, Vec<_>>::new();
+            for f in yaad_scan::walk(Path::new(to)).0 {
+                let size = std::fs::metadata(&f).map_or(0, |m| m.len());
+                have.entry(size).or_default().push(f);
+            }
+            let month = |f: &Path| {
+                let taken = yaad_scan::read(f).map(|f| f.taken).unwrap_or_default();
+                taken.get(..7).map_or("Imported".into(), |m| Path::new(&m[..4]).join(m))
+            };
+            let r = yaad_import::bring(&files, Path::new(to), have, month, &false.into(), |_| ());
+            r.new.iter().for_each(|f| println!("{}", f.display()));
+            r.failed.iter().for_each(|(f, why)| eprintln!("{}: {why}", f.display()));
+            println!("{} new, {} there already, {} failed", r.new.len(), r.had, r.failed.len());
         }
         ["query", words @ ..] if !words.is_empty() => {
             for c in yaad_query::read(&words.join(" "), &Default::default()) {
