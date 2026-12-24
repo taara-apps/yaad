@@ -61,6 +61,13 @@ pub struct Balance {
     gain: [f64; 3],
 }
 
+/// Changes nothing.
+impl Default for Balance {
+    fn default() -> Balance {
+        Balance { low: 0.0, high: 1.0, gamma: 1.0, gain: [1.0; 3] }
+    }
+}
+
 impl Balance {
     /// Look at a photo. A small copy is enough.
     pub fn of(img: &RgbImage) -> Balance {
@@ -111,6 +118,25 @@ struct Frame {
 impl Edit {
     pub fn is_nothing(&self) -> bool {
         *self == Edit::default()
+    }
+
+    /// All but the marks, for another program to read.
+    pub fn numbers(&self) -> String {
+        let yes = |b: bool| f64::from(u8::from(b));
+        let all = [
+            self.light, self.contrast, self.colour, self.warmth, yes(self.auto), f64::from(self.quarters), yes(self.mirror), yes(self.flip),
+            self.straighten, self.ratio.unwrap_or(0.0), self.closer, self.shift.0, self.shift.1,
+        ];
+        all.map(|n| n.to_string()).join(" ")
+    }
+
+    pub fn from_numbers(text: &str) -> Option<Edit> {
+        let n: Vec<f64> = text.split(' ').map(|n| n.parse().ok().filter(|n: &f64| n.is_finite())).collect::<Option<_>>()?;
+        let [light, contrast, colour, warmth, auto, quarters, mirror, flip, straighten, ratio, closer, x, y] = n[..] else { return None };
+        Some(Edit {
+            light, contrast, colour, warmth, auto: auto != 0.0, quarters: quarters as u8, mirror: mirror != 0.0, flip: flip != 0.0,
+            straighten, ratio: (ratio > 0.0).then_some(ratio), closer, shift: (x, y), marks: Vec::new(),
+        })
     }
 
     fn turned(&self, (w, h): (u32, u32)) -> (f64, f64) {
@@ -383,20 +409,18 @@ pub fn best_crop(img: &RgbImage, ratio: f64, keep: &[[f64; 4]]) -> Option<(f64, 
 mod tests {
     use super::*;
 
-    const NONE: Balance = Balance { low: 0.0, high: 1.0, gamma: 1.0, gain: [1.0; 3] };
-
     fn photo() -> RgbImage {
         RgbImage::from_fn(60, 40, |x, y| image::Rgb([(x * 4) as u8, (y * 6) as u8, 90]))
     }
 
     #[test]
     fn nothing_changes_nothing() {
-        assert_eq!(Edit::default().apply(&photo(), NONE), photo());
+        assert_eq!(Edit::default().apply(&photo(), Balance::default()), photo());
     }
 
     #[test]
     fn turns_without_a_loss() {
-        let turn = |e: Edit| e.apply(&photo(), NONE);
+        let turn = |e: Edit| e.apply(&photo(), Balance::default());
         assert_eq!(turn(Edit { quarters: 1, ..Edit::default() }), image::imageops::rotate90(&photo()));
         assert_eq!(turn(Edit { quarters: 3, ..Edit::default() }), image::imageops::rotate270(&photo()));
         assert_eq!(turn(Edit { quarters: 2, ..Edit::default() }), image::imageops::rotate180(&photo()));
@@ -410,10 +434,10 @@ mod tests {
         assert_eq!(e.size((60, 40)), (40, 40));
         e.shift = (9.0, 0.0);
         e.settle((60, 40));
-        let out = e.apply(&photo(), NONE);
+        let out = e.apply(&photo(), Balance::default());
         assert_eq!((out.get_pixel(0, 0)[0], out.get_pixel(39, 0)[0]), (80, 236), "the right end");
         e.drag((1.0, 0.0), (60, 40));
-        assert_eq!(e.apply(&photo(), NONE).get_pixel(0, 0)[0], 0, "and the left one");
+        assert_eq!(e.apply(&photo(), Balance::default()).get_pixel(0, 0)[0], 0, "and the left one");
         e.closer = 1.0;
         assert_eq!(e.size((60, 40)), (20, 20));
         // No corner is outside, however it is turned.
@@ -436,19 +460,26 @@ mod tests {
     }
 
     #[test]
+    fn goes_through_text() {
+        let e = Edit { light: -3.5, quarters: 3, flip: true, ratio: Some(4.0 / 5.0), shift: (0.1, -1.0 / 3.0), ..Edit::default() };
+        assert_eq!(Edit::from_numbers(&e.numbers()), Some(e));
+        assert_eq!(Edit::from_numbers("1 2"), None);
+    }
+
+    #[test]
     fn changes_colours_the_right_way() {
         let grey = RgbImage::from_pixel(4, 4, image::Rgb([120, 120, 120]));
-        let on = |e: Edit| e.apply(&grey, NONE).get_pixel(0, 0).0;
+        let on = |e: Edit| e.apply(&grey, Balance::default()).get_pixel(0, 0).0;
         assert!(on(Edit { light: 30.0, ..Edit::default() })[0] > 140);
         assert!(on(Edit { light: -30.0, ..Edit::default() })[0] < 100);
         let warm = on(Edit { warmth: 40.0, ..Edit::default() });
         assert!(warm[0] > 125 && warm[2] < 115);
         let red = RgbImage::from_pixel(2, 2, image::Rgb([200, 80, 80]));
-        let none = Edit { colour: -50.0, ..Edit::default() }.apply(&red, NONE).get_pixel(0, 0).0;
+        let none = Edit { colour: -50.0, ..Edit::default() }.apply(&red, Balance::default()).get_pixel(0, 0).0;
         assert!(none[0] == none[1] && none[1] == none[2], "no colour is left: {none:?}");
         // White stays white, and black black.
         let ends = RgbImage::from_fn(2, 1, |x, _| image::Rgb([x as u8 * 255; 3]));
-        let e = Edit { light: 50.0, contrast: 50.0, ..Edit::default() }.apply(&ends, NONE);
+        let e = Edit { light: 50.0, contrast: 50.0, ..Edit::default() }.apply(&ends, Balance::default());
         assert_eq!((e.get_pixel(0, 0)[0], e.get_pixel(1, 0)[0]), (0, 255));
     }
 
@@ -466,7 +497,7 @@ mod tests {
         for quarters in 0..4 {
             let e = Edit { quarters, light: 40.0, marks: vec![mark], ..Edit::default() };
             let photo = RgbImage::from_pixel(200, 100, image::Rgb([255; 3]));
-            let out = e.apply(&photo, NONE);
+            let out = e.apply(&photo, Balance::default());
             let at = |x: f64, y: f64| {
                 let p = e.there((x, y), (200, 100));
                 out.get_pixel((p.0 * f64::from(out.width())) as u32, (p.1 * f64::from(out.height())) as u32).0

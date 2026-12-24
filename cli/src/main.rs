@@ -163,7 +163,7 @@ fn run(args: &[&str]) -> Result<(), String> {
                 let (picture, mask) = hole.numbers(&img, w);
                 hole.fill(&mut img, w, &net.fill((hole.width, hole.height), picture, mask)?);
             }
-            std::fs::write(to, yaad_copy::dress(yaad_thumb::jpeg(&img)?, Path::new(photo), true)).map_err(|e| e.to_string())?;
+            std::fs::write(to, dressed(yaad_thumb::jpeg(&img)?, photo)).map_err(|e| e.to_string())?;
         }
         ["edit", photo, to, changes @ ..] => {
             let mut e = yaad_edit::Edit::default();
@@ -183,7 +183,7 @@ fn run(args: &[&str]) -> Result<(), String> {
             }
             let img = make(photo, u32::MAX)?;
             let new = e.apply(&img, yaad_edit::Balance::of(&yaad_thumb::fit(img.clone(), 512)));
-            std::fs::write(to, yaad_copy::dress(yaad_thumb::jpeg(&new)?, Path::new(photo), true)).map_err(|e| e.to_string())?;
+            std::fs::write(to, dressed(yaad_thumb::jpeg(&new)?, photo)).map_err(|e| e.to_string())?;
         }
         ["query", words @ ..] if !words.is_empty() => {
             for c in yaad_query::read(&words.join(" "), &Default::default()) {
@@ -313,4 +313,10 @@ fn objects(net: &str, photo: &yaad_thumb::Pixels) -> Result<Vec<yaad_objects::Ob
     let out = yaad_models::Net::open(Path::new(net), 2)?.run([1, 3, side, side], numbers)?;
     let of = |name: &str| out.iter().find(|o| o.0 == name).map(|o| &o.1[..]).ok_or("this isn't RF-DETR Seg");
     Ok(yaad_objects::objects(of("logits")?, of("pred_boxes")?, of("pred_masks")?))
+}
+
+fn dressed(jpeg: Vec<u8>, photo: &str) -> Vec<u8> {
+    let found = yaad_scan::read(Path::new(photo)).ok();
+    let (taken, place) = found.map(|f| (f.taken, f.place)).unwrap_or_default();
+    yaad_copy::dress(jpeg, Path::new(photo), &taken, place)
 }

@@ -16,17 +16,38 @@ const KEEP: [u16; 25] = [
 ];
 
 /// Bytes of a new JPEG, with what `original` says. Its pixels are upright
-/// already. `place`: say where it was taken, too.
-pub fn dress(jpeg: Vec<u8>, original: &Path, place: bool) -> Vec<u8> {
-    let Some(said) = read(original) else { return jpeg };
-    put(&jpeg, Some(&said), place, false).unwrap_or(jpeg)
+/// already. A person may know better when and where it was taken: `taken` is
+/// like `2026-07-18 09:30:00`, and `place` is latitude and longitude.
+pub fn dress(jpeg: Vec<u8>, original: &Path, taken: &str, place: Option<(f64, f64)>) -> Vec<u8> {
+    let field = |tag, value| Field { tag, ifd_num: In::PRIMARY, value };
+    let word = |tag, text: &str| field(tag, Value::Ascii(vec![text.into()]));
+    let mut more = vec![field(Tag::Orientation, Value::Short(vec![1]))];
+    if let Some((day, time)) = taken.split_once(' ').filter(|_| taken.is_ascii() && taken.len() == 19) {
+        more.push(word(Tag::DateTimeOriginal, &format!("{} {time}", day.replace('-', ":"))));
+    }
+    if let Some((lat, lon)) = place {
+        // Degrees, minutes and seconds, to a few centimetres.
+        let parts = |v: f64| {
+            let all = (v.abs() * 3_600_000.0).round() as u32;
+            let of = |num, denom| exif::Rational { num, denom };
+            Value::Rational(vec![of(all / 3_600_000, 1), of(all / 60_000 % 60, 1), of(all % 60_000, 1000)])
+        };
+        more.extend([
+            field(Tag::GPSVersionID, Value::Byte(vec![2, 3, 0, 0])),
+            word(Tag::GPSLatitudeRef, if lat < 0.0 { "S" } else { "N" }),
+            field(Tag::GPSLatitude, parts(lat)),
+            word(Tag::GPSLongitudeRef, if lon < 0.0 { "W" } else { "E" }),
+            field(Tag::GPSLongitude, parts(lon)),
+        ]);
+    }
+    put(&jpeg, read(original).as_ref(), &more, false).unwrap_or(jpeg)
 }
 
 /// The bytes of a JPEG file without the place, and the picture as it was.
 /// `None` when it isn't a JPEG that can be taken apart.
 pub fn without_place(file: &Path) -> Option<Vec<u8>> {
     let jpeg = std::fs::read(file).ok()?;
-    put(&jpeg, read(file).as_ref(), false, true)
+    put(&jpeg, read(file).as_ref(), &[], true)
 }
 
 fn read(file: &Path) -> Option<Exif> {
@@ -35,19 +56,15 @@ fn read(file: &Path) -> Option<Exif> {
     read.or_else(|e| e.distill_partial_result(|_| {})).ok()
 }
 
-/// The JPEG with only the chosen words in it. `turned`: its pixels lie as the
-/// original's do.
-fn put(jpeg: &[u8], said: Option<&Exif>, place: bool, turned: bool) -> Option<Vec<u8>> {
-    let upright = Field { tag: Tag::Orientation, ifd_num: In::PRIMARY, value: Value::Short(vec![1]) };
+/// The JPEG with only the chosen words in it, and `more`. `turned`: its pixels
+/// lie as the original's do.
+fn put(jpeg: &[u8], said: Option<&Exif>, more: &[Field], turned: bool) -> Option<Vec<u8>> {
     let ours = |f: &&Field| match f.tag.context() {
-        Context::Gps => place,
         Context::Tiff | Context::Exif => KEEP.contains(&f.tag.number()) || turned && f.tag == Tag::Orientation,
         _ => false,
     };
-    let mut fields: Vec<&Field> = said.into_iter().flat_map(Exif::fields).filter(|f| f.ifd_num == In::PRIMARY).filter(ours).collect();
-    if !turned {
-        fields.push(&upright);
-    }
+    let old = said.into_iter().flat_map(Exif::fields).filter(|f| f.ifd_num == In::PRIMARY && !more.iter().any(|m| m.tag == f.tag));
+    let fields: Vec<&Field> = old.filter(ours).chain(more).collect();
     let mut writer = Writer::new();
     fields.iter().for_each(|f| writer.push_field(f));
     let mut words = Cursor::new(Vec::new());
@@ -144,14 +161,16 @@ mod tests {
     #[test]
     fn a_new_picture_says_when_and_where() {
         let from = original();
-        let new = dress(jpeg(), &from, true);
+        let new = dress(jpeg(), &from, "2026-07-18 09:30:00", Some((45.5, -75.25)));
         assert_eq!(says(&new, exif::Tag::DateTimeOriginal).unwrap(), "2026-07-18 09:30:00");
         assert_eq!(says(&new, exif::Tag::Orientation).unwrap(), "row 0 at top and column 0 at left");
-        assert!(says(&new, exif::Tag::GPSLatitude).is_some());
+        assert_eq!(says(&new, exif::Tag::GPSLatitude).unwrap(), "45 deg 30 min 0 sec");
+        assert_eq!(says(&new, exif::Tag::Make).unwrap(), "\"Canon\"");
         assert!(!has(&new, b"SECRET123"));
-        assert!(says(&dress(jpeg(), &from, false), exif::Tag::GPSLatitude).is_none());
+        assert!(says(&dress(jpeg(), &from, "", None), exif::Tag::GPSLatitude).is_none());
         assert_eq!(image::load_from_memory(&new).unwrap().width(), 40);
-        assert_eq!(dress(jpeg(), Path::new("/nowhere"), true), jpeg());
+        let alone = dress(jpeg(), Path::new("/nowhere"), "2020-01-02 03:04:05", None);
+        assert_eq!(says(&alone, exif::Tag::DateTimeOriginal).unwrap(), "2020-01-02 03:04:05");
         std::fs::remove_file(from).unwrap();
     }
 
