@@ -1,6 +1,6 @@
 //! Which models suit this computer?
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What matters about a computer. Nothing here leaves it.
 #[derive(Clone, Debug, PartialEq)]
@@ -87,9 +87,91 @@ impl Level {
     }
 }
 
+/// How warm the processor is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heat {
+    /// In °C.
+    pub now: f64,
+    /// Heavy work should stop here. It's well before the processor slows
+    /// itself down, because a person hears the fan earlier.
+    pub hot: f64,
+}
+
+impl Heat {
+    /// None if the computer doesn't say, as in a virtual machine.
+    pub fn here() -> Option<Heat> {
+        Heat::read(Path::new("/sys/class"))
+    }
+
+    /// `paused` is what it was before: it has to cool down by some degrees
+    /// first, or the work would start and stop all the time.
+    pub fn pause(self, paused: bool) -> bool {
+        self.now >= if paused { self.hot - 10.0 } else { self.hot }
+    }
+
+    fn read(class: &Path) -> Option<Heat> {
+        let text = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default().trim().to_owned();
+        // In thousandths. Some sensors say 0 or nonsense.
+        let degrees = |p: PathBuf| text(p).parse::<f64>().ok().map(|t| t / 1000.0).filter(|t| (1.0..=150.0).contains(t));
+        let inside = |p: &str| std::fs::read_dir(class.join(p)).into_iter().flatten().flatten().map(|f| f.path());
+        let mut found = Vec::new();
+        for chip in inside("hwmon") {
+            let name = text(chip.join("name"));
+            if ["coretemp", "k10temp", "zenpower", "cpu_thermal"].contains(&&*name) {
+                let at = |n: u32, what: &str| degrees(chip.join(format!("temp{n}_{what}")));
+                found.extend((1..=64).filter_map(|n| Some((at(n, "input")?, at(n, "crit")))));
+            }
+        }
+        if found.is_empty() {
+            for zone in inside("thermal") {
+                let kind = text(zone.join("type")).to_lowercase();
+                if kind == "x86_pkg_temp" || kind.contains("cpu") || kind.contains("soc") {
+                    found.extend(degrees(zone.join("temp")).map(|t| (t, None)));
+                }
+            }
+        }
+        let hot = |crit: Option<f64>| crit.map_or(85.0, |c| (c - 15.0).clamp(60.0, 85.0));
+        let all = found.into_iter().map(|(now, crit)| Heat { now, hot: hot(crit) });
+        all.max_by(|a, b| (a.now - a.hot).total_cmp(&(b.now - b.hot)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feels_the_heat() {
+        let d = std::env::temp_dir().join(format!("yaad-heat-{}", std::process::id()));
+        let put = |f: &str, t: &str| {
+            let f = d.join(f);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, t).unwrap();
+        };
+        assert_eq!(Heat::read(&d), None);
+        put("thermal/thermal_zone0/type", "acpitz\n");
+        put("thermal/thermal_zone0/temp", "99000\n");
+        assert_eq!(Heat::read(&d), None, "that isn't the processor");
+        put("thermal/thermal_zone1/type", "x86_pkg_temp\n");
+        put("thermal/thermal_zone1/temp", "61000\n");
+        assert_eq!(Heat::read(&d), Some(Heat { now: 61.0, hot: 85.0 }));
+        put("hwmon/hwmon0/name", "nvme\n");
+        put("hwmon/hwmon0/temp1_input", "90000\n");
+        put("hwmon/hwmon1/name", "coretemp\n");
+        put("hwmon/hwmon1/temp1_input", "0\n");
+        put("hwmon/hwmon1/temp2_input", "70000\n");
+        put("hwmon/hwmon1/temp3_input", "72000\n");
+        put("hwmon/hwmon1/temp3_crit", "90000\n");
+        assert_eq!(Heat::read(&d), Some(Heat { now: 72.0, hot: 75.0 }));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn cools_down_before_it_goes_on() {
+        let at = |now| Heat { now, hot: 85.0 };
+        assert!(!at(84.0).pause(false) && at(85.0).pause(false));
+        assert!(at(76.0).pause(true) && !at(74.0).pause(true));
+    }
 
     fn computer(gb: u64, hands: usize) -> Computer {
         Computer { hands, memory: gb * GB - GB / 3, quick: true, battery: false }

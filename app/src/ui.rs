@@ -15,7 +15,7 @@ use crate::settings::Settings;
 use crate::state::{Group, Item, MONTHS, Page, State, photos};
 use crate::thumbs::Thumbs;
 use crate::viewer::Viewer;
-use crate::work::{Event, Work};
+use crate::work::{Event, Limits, Work};
 use crate::wrap::Wrap;
 
 /// What is on the page, while it is drawn.
@@ -435,7 +435,7 @@ impl Ui {
     pub fn send_models(&self) {
         let s = self.settings.borrow();
         let on = crate::dialogs::models(&s).into_iter().filter(|m| s.jobs.values().any(|j| *j == m.id)).collect();
-        self.work.models(on, s.plugged, s.threads());
+        self.work.models(on, Limits { plugged: s.plugged, cool: s.cool, threads: s.threads() });
     }
 
     fn heard(self: &Rc<Self>, e: Event) {
@@ -464,6 +464,7 @@ impl Ui {
             Event::Learning { model, left } => {
                 self.learns(if left > 0 { format!("{model}: {} to go", photos(left)) } else { String::new() });
             }
+            Event::TooHot => self.learns("Waiting until the computer is cooler".into()),
             Event::Trouble { model, error } => {
                 self.say(&format!("{model} stopped: {error}"), None::<fn(&Rc<Ui>)>);
             }

@@ -27,6 +27,8 @@ pub enum Event {
     Unnamed(usize),
     /// How many photos a model still has to see. 0: done.
     Learning { model: String, left: usize },
+    /// The models wait until the processor has cooled down.
+    TooHot,
     /// A model gave up.
     Trouble { model: String, error: String },
 }
@@ -39,7 +41,7 @@ enum Files {
 
 enum Learn {
     /// The models that are on, and whether to wait for the charger.
-    Models { on: Vec<Pack>, plugged: bool, threads: usize },
+    Models(Vec<Pack>, Limits),
     /// There may be new photos.
     Wake,
     /// Forget what one model said, or all of them.
@@ -84,8 +86,8 @@ impl Work {
         let _ = self.files.send(Files::Folder(folder.to_owned(), watch));
     }
 
-    pub fn models(&self, on: Vec<Pack>, plugged: bool, threads: usize) {
-        self.order(Learn::Models { on, plugged, threads });
+    pub fn models(&self, on: Vec<Pack>, limits: Limits) {
+        self.order(Learn::Models(on, limits));
     }
 
     /// The system saves power, or no longer does.
@@ -371,7 +373,7 @@ struct Learner {
 
 impl Learner {
     fn run(&mut self, orders: &Receiver<Learn>) {
-        let (mut models, mut plugged, mut threads) = (Vec::new(), true, 1);
+        let (mut models, mut limits) = (Vec::new(), Limits { plugged: true, cool: true, threads: 1 });
         let mut waiting = false;
         loop {
             // While waiting for the charger, look again each minute.
@@ -388,7 +390,7 @@ impl Learner {
                 match o {
                     Learn::Quit => return,
                     Learn::Wake => {}
-                    Learn::Models { on, plugged: p, threads: t } => (models, plugged, threads) = (on, p, t),
+                    Learn::Models(on, l) => (models, limits) = (on, l),
                     Learn::Forget(m) => {
                         if let Err(e) = self.lib.forget(m.as_deref()) {
                             eprintln!("yaad: couldn't forget: {e}");
@@ -398,7 +400,7 @@ impl Learner {
                 }
                 next = orders.try_recv().ok();
             }
-            waiting = !models.is_empty() && later(plugged);
+            waiting = !models.is_empty() && later(limits.plugged);
             if waiting {
                 continue;
             }
@@ -406,28 +408,36 @@ impl Learner {
                 if self.stop.load(Ordering::Relaxed) {
                     break;
                 }
-                if let Err(error) = self.show(m, plugged, threads) {
+                if let Err(error) = self.show(m, limits) {
                     say(&self.tell, Event::Trouble { model: m.name.clone(), error });
                 }
                 say(&self.tell, Event::Learning { model: m.name.clone(), left: 0 });
             }
-            waiting = !models.is_empty() && later(plugged);
+            waiting = !models.is_empty() && later(limits.plugged);
         }
     }
 
     /// Show a model the photos it hasn't seen.
-    fn show(&mut self, m: &Pack, plugged: bool, threads: usize) -> Result<(), String> {
+    fn show(&mut self, m: &Pack, limits: Limits) -> Result<(), String> {
         let doubles = doubles(&self.lib).map_err(|e| e.to_string())?;
         let mut new = self.lib.unseen(&m.id).map_err(|e| e.to_string())?;
         new.retain(|p| !doubles.contains(&p.1));
         let mut session = None;
         let mut failed = 0;
         let mut told = Instant::now();
+        let mut cooled = false;
         for (n, (id, path, _)) in new.iter().enumerate() {
-            if self.stop.load(Ordering::Relaxed) || later(plugged) {
+            if limits.cool && hot(false) {
+                say(&self.tell, Event::TooHot);
+                while hot(true) && !self.stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                cooled = true;
+            }
+            if self.stop.load(Ordering::Relaxed) || later(limits.plugged) {
                 break;
             }
-            if n == 0 || told.elapsed() > Duration::from_secs(3) {
+            if n == 0 || std::mem::take(&mut cooled) || told.elapsed() > Duration::from_secs(3) {
                 say(&self.tell, Event::Learning { model: m.name.clone(), left: new.len() - n });
                 if n > 0 {
                     say(&self.tell, Event::Changed);
@@ -441,7 +451,7 @@ impl Learner {
             }
             let s = match &mut session {
                 Some(s) => s,
-                None => session.insert(Session::open(m, threads)?),
+                None => session.insert(Session::open(m, limits.threads)?),
             };
             match s.look(&self.photo, Duration::from_secs(300), &self.stop) {
                 Ok(a) => {
@@ -474,9 +484,25 @@ impl Learner {
     }
 }
 
+/// When and how hard the models may work.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    /// Only while the charger is in.
+    pub plugged: bool,
+    /// Not while the processor is hot.
+    pub cool: bool,
+    /// How many parts of the processor.
+    pub threads: usize,
+}
+
 /// Is this a bad time for the models?
 fn later(plugged: bool) -> bool {
     gentle::resting() || (plugged && !on_mains())
+}
+
+/// Is the processor too hot for more work, or, if it was, still?
+fn hot(was: bool) -> bool {
+    yaad_choose::Heat::here().is_some_and(|h| h.pause(was))
 }
 
 /// Is the charger in? A computer without a battery is always plugged in.

@@ -106,6 +106,10 @@ fn run(args: &[&str]) -> Result<(), String> {
             let c = yaad_choose::Computer::here();
             let level = yaad_choose::Level::of(&c);
             println!("{level:?}, {} threads\n{c:?}", level.threads(&c));
+            match yaad_choose::Heat::here() {
+                Some(h) => println!("{:.0} °C; hot is {:.0} °C", h.now, h.hot),
+                None => println!("It doesn't say how warm it is"),
+            }
         }
         ["model", "check", folder] => {
             let p = pack(folder)?;

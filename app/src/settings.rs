@@ -16,6 +16,8 @@ pub struct Settings {
     pub stack: bool,
     pub watch: bool,
     pub plugged: bool,
+    /// Pause the models while the processor is hot.
+    pub cool: bool,
     /// How much the models may ask of the computer: `auto`, `light`,
     /// `standard` or `best`.
     pub power: String,
@@ -45,6 +47,7 @@ impl Default for Settings {
             stack: true,
             watch: true,
             plugged: true,
+            cool: true,
             power: "auto".into(),
             jobs: BTreeMap::new(),
             server: "http://localhost:11434".into(),

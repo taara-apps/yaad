@@ -414,7 +414,7 @@ const TABS: [(&str, &str); 5] = [
 const MODELS: usize = 2;
 
 /// What people type for a setting that has another name.
-const ALSO: [(&str, &str); 9] = [
+const ALSO: [(&str, &str); 10] = [
     ("Check for Updates Automatically", "internet online network version"),
     ("Style", "dark mode light theme appearance colour color"),
     ("Watch for New Photos", "import folder"),
@@ -423,6 +423,7 @@ const ALSO: [(&str, &str); 9] = [
     ("What Yaad Has Learned", "data privacy delete"),
     ("Things", "tags labels"),
     ("Add a Model", "install"),
+    ("Pause When Hot", "temperature heat cool fan warm noise"),
     ("Automatic", "power speed performance processor cores memory slow fast"),
 ];
 
@@ -824,6 +825,18 @@ fn fill_advanced(ui: &Rc<Ui>, page: &gtk::Box) {
     if let Some(b) = list.parent().and_downcast::<gtk::Box>() {
         b.append(&note);
     }
+
+    let me = ui.clone();
+    let cool = switch("Pause When Hot", ui.settings.borrow().cool, move |on| {
+        me.settings.borrow_mut().cool = on;
+        me.settings.borrow().save();
+        me.send_models();
+    });
+    let about = match yaad_choose::Heat::here() {
+        Some(h) => format!("Models wait when the processor is at {:.0} °C or more. It’s at {:.0} °C now.", h.hot, h.now),
+        None => "This computer doesn’t tell Yaad how warm it is, so models don’t wait".to_owned(),
+    };
+    group(page, "Temperature").append(&row("Pause When Hot", &about, Some(&cool)));
 }
 
 // ------------------------------------------------------------ models
