@@ -15,7 +15,10 @@ A photo library for Linux that works offline.
 > to build it yourself. An update may not be able to read an older library, which means albums and
 > favourites can be lost. Keep a backup of your photos, and don't make Yaad your only photo app.
 
-![Yaad's timeline, with drawn test pictures](docs/images/photos.png)
+![Yaad's photos, laid out in their own shapes](docs/images/timeline.webp)
+
+The pictures are from NASA and the Library of Congress; the
+[website](https://taara-apps.github.io/yaad/#credits) says who took them.
 
 Yaad is written in Rust with GTK 4 and libadwaita. It reads the photos in `~/Pictures`, or a folder
 you choose, and does not edit them. When you delete a photo it goes to Yaad's Trash, and after 30 days
@@ -23,7 +26,7 @@ the file moves to the computer's own Trash.
 
 ## What works
 
-- A timeline by year, month or day added, with similar photos stacked
+- A timeline by year, month or day added. Photos keep their shape, and similar ones are stacked
 - Favourites, folders, albums, album groups, and smart albums that keep a search up to date
 - Search by date, season, colour or file name, even with a typing mistake
 - A photo view with zoom and the camera's details
