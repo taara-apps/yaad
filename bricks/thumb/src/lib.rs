@@ -9,11 +9,18 @@ use std::path::{Path, PathBuf};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage, imageops};
 
+/// Pixels in a photo. A file can claim any size, and memory has an end.
+const MOST: u64 = 400_000_000;
+
 pub type Pixels = RgbImage;
 
 /// Decode a photo, turn it upright and fit it in a `size` square. Small
 /// photos stay as they are.
 pub fn make(path: &Path, size: u32) -> Result<RgbImage, String> {
+    careful(|| make_it(path, size))
+}
+
+fn make_it(path: &Path, size: u32) -> Result<RgbImage, String> {
     let small = read_small(path, size);
     let (img, turn) = match small {
         Some(img) => (img, turn_of(path)),
@@ -39,7 +46,7 @@ fn read_small(path: &Path, size: u32) -> Option<RgbImage> {
     // last step still has something to average.
     let least = |side: u16| (u32::from(side) * size * 2).div_ceil(u32::from(full.width.max(full.height)));
     let (w, h) = d.scale(least(full.width).try_into().ok()?, least(full.height).try_into().ok()?).ok()?;
-    if w >= full.width || full.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
+    if u64::from(w) * u64::from(h) > MOST || w >= full.width || full.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
         return None;
     }
     let pixels = d.decode().ok()?;
@@ -49,6 +56,10 @@ fn read_small(path: &Path, size: u32) -> Option<RgbImage> {
 /// Exactly this large, for a place on the screen: the middle of the picture,
 /// if its shape is different. Never larger than the picture is.
 pub fn exact(path: &Path, width: u32, height: u32) -> Result<RgbImage, String> {
+    careful(|| exact_it(path, width, height))
+}
+
+fn exact_it(path: &Path, width: u32, height: u32) -> Result<RgbImage, String> {
     let mut img = open(path)?.0;
     let (w, h) = img.dimensions();
     let fit = (f64::from(w) / f64::from(width)).min(f64::from(h) / f64::from(height));
@@ -65,6 +76,11 @@ fn turn_of(path: &Path) -> Orientation {
     turn().unwrap_or(Orientation::NoTransforms)
 }
 
+/// A broken photo can trip the decoder up: that's an error like any other.
+fn careful(work: impl FnOnce() -> Result<RgbImage, String>) -> Result<RgbImage, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("the photo is broken".into()))
+}
+
 /// The picture as it's stored, and how it has to be turned.
 fn open(path: &Path) -> Result<(RgbImage, Orientation), String> {
     let mut decoder = ImageReader::open(path)
@@ -73,6 +89,10 @@ fn open(path: &Path) -> Result<(RgbImage, Orientation), String> {
         .map_err(|e| e.to_string())?
         .into_decoder()
         .map_err(|e| e.to_string())?;
+    let (w, h) = decoder.dimensions();
+    if u64::from(w) * u64::from(h) > MOST {
+        return Err(format!("{w} × {h} is too large"));
+    }
     let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     Ok((flat(DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?), turn))
 }
@@ -190,6 +210,20 @@ pub fn save(img: &RgbImage, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_that_trips_the_decoder_is_an_error() {
+        assert!(careful(|| panic!("on purpose")).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("bomb.bmp");
+        // A header that claims 50,000 × 50,000 pixels, and nothing after it.
+        let mut b = b"BM".to_vec();
+        for n in [54u32, 0, 54, 40, 50_000, 50_000, 1 | 24 << 16, 0, 0, 0, 0, 0, 0] {
+            b.extend(n.to_le_bytes());
+        }
+        std::fs::write(&p, b).unwrap();
+        assert!(make(&p, 100).is_err());
+    }
 
     #[test]
     fn a_large_jpeg_the_quick_way() {

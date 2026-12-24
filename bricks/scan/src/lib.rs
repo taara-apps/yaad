@@ -72,6 +72,11 @@ pub fn stamp(path: &Path) -> Result<(u64, i64), String> {
 }
 
 pub fn read(path: &Path) -> Result<Found, String> {
+    // One broken file must not stop the search for the others.
+    std::panic::catch_unwind(|| read_it(path)).unwrap_or_else(|_| Err("the file is broken".into()))
+}
+
+fn read_it(path: &Path) -> Result<Found, String> {
     let (size, modified) = stamp(path)?;
     let dims = imagesize::size(path).map_err(|e| e.to_string())?;
     let (mut width, mut height) = (dims.width as u32, dims.height as u32);
