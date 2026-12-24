@@ -13,6 +13,8 @@ const HELP: &str = "Yaad's bricks, one at a time.
   yaad-brick develop RAW SIZE TO    a JPEG from what the sensor saw
   yaad-brick look PHOTO             its colours and sharpness, without a model
   yaad-brick layout WIDTH SHAPE…    where photos go; a shape is width / height
+  yaad-brick place LAT LON          what a place is called, without the internet
+  yaad-brick place NAME             towns with that name, and where they are
   yaad-brick query WORDS…           how a search is understood
   yaad-brick model check FOLDER     is this a model Yaad can use? (runs nothing)
   yaad-brick model try FOLDER PHOTO what the model says about a photo
@@ -102,6 +104,18 @@ fn run(args: &[&str]) -> Result<(), String> {
                 for p in b.places {
                     println!("\tphoto {}\t{} × {} at {}, {}", p.item + 1, p.width, p.height, p.x, p.y);
                 }
+            }
+        }
+        ["place", lat, lon] if lat.parse::<f64>().is_ok() && lon.parse::<f64>().is_ok() => {
+            let at = (lat.parse().unwrap_or(0.0), lon.parse().unwrap_or(0.0));
+            match yaad_place::Towns::open().at(at.0, at.1) {
+                Some(s) => println!("{}\t{}\t{}", s.name, s.region, s.country),
+                None => println!("Nothing is near"),
+            }
+        }
+        ["place", name @ ..] if !name.is_empty() => {
+            for (s, at) in yaad_place::Towns::open().find(&name.join(" "), 10) {
+                println!("{:.3}\t{:.3}\t{}\t{}\t{}", at.0, at.1, s.name, s.region, s.country);
             }
         }
         ["query", words @ ..] if !words.is_empty() => {

@@ -1,0 +1,11 @@
+[package]
+name = "yaad-place"
+description = "Says where a photo was taken, and draws the world, without the internet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+unicode-normalization = "0.1"

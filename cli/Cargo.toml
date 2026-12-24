@@ -23,6 +23,7 @@ yaad-faces = { path = "../bricks/faces" }
 yaad-film = { path = "../bricks/film" }
 yaad-fetch = { path = "../bricks/fetch" }
 yaad-layout = { path = "../bricks/layout" }
+yaad-place = { path = "../bricks/place" }
 yaad-query = { path = "../bricks/query" }
 yaad-raw = { path = "../bricks/raw" }
 yaad-scan = { path = "../bricks/scan", default-features = false }
