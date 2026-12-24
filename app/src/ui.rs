@@ -1536,6 +1536,9 @@ impl Ui {
             }
             let me = self.clone();
             b.connect_clicked(move |_| me.grid.jump((y, m)));
+            if self.months.first_child().is_some() {
+                self.months.append(&gtk::Box::builder().vexpand(true).build());
+            }
             self.months.append(&b);
         }
     }
