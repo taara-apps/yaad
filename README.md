@@ -21,8 +21,8 @@ The pictures are from NASA and the Library of Congress; the
 [website](https://taara-apps.github.io/yaad/#credits) says who took them.
 
 Yaad is written in Rust with GTK 4 and libadwaita. It reads the photos in `~/Pictures`, or a folder
-you choose, and does not edit them. When you delete a photo it goes to Yaad's Trash, and after 30 days
-the file moves to the computer's own Trash.
+you choose, and does not edit them. When you delete a photo it goes to Yaad's Trash. After 30 days, or
+when you empty it, the file moves to the computer's own Trash.
 
 ## What works
 
@@ -39,7 +39,8 @@ It opens JPEG, PNG, WebP, GIF, TIFF and BMP files.
 ## What's missing
 
 HEIC, RAW and HDR photos, videos, Live Photos, people and pets, places on a map, memories, clean-up,
-import, sharing, the editor and the locked album. You can't correct a photo's date or place yet either.
+import, sharing, the editor and the locked album. Yaad tells you about a new version, but doesn't
+install it. You can't correct a photo's date or place yet either.
 
 If something breaks, please [open an issue](https://github.com/taara-apps/yaad/issues).
 

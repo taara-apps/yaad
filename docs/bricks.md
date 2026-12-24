@@ -20,8 +20,8 @@ command-line tool put them together.
 2. A brick takes and gives plain values. It has no settings, and shows nothing.
 3. If a brick can't do its job, the rest goes on: no models, no tags; no watcher, no new photos
    until the next start.
-4. Photos are only ever read. Files leave the folder in one way: 30 days in Trash, then the
-   computer's own Trash.
+4. Photos are only ever read. Files leave the folder in one way: from Yaad's Trash, after 30
+   days or when a person empties it, to the computer's own Trash.
 
 ## A new brick
 
