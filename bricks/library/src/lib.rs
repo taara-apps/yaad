@@ -210,6 +210,8 @@ impl Library {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         db.pragma_update(None, "foreign_keys", true)?;
+        // What is taken out is written over: see `erase`.
+        db.pragma_update(None, "secure_delete", true)?;
         let tx = db.transaction()?;
         let version: usize = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
         if version > STEPS.len() {
@@ -299,6 +301,18 @@ impl Library {
             tx.execute("UPDATE photos SET missing = 1 WHERE path = ?", [p])?;
         }
         tx.commit()
+    }
+
+    /// Forget these photos, as if they had never been here.
+    pub fn erase(&mut self, ids: &[i64]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for id in ids {
+            tx.execute("DELETE FROM photos WHERE id = ?", [id])?;
+        }
+        alone(&tx)?;
+        tx.commit()?;
+        // The file beside the library still has what was written before.
+        self.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
     }
 
     /// Every photo that is there, Trash included, newest first.
@@ -406,6 +420,17 @@ impl Library {
                     Ok((*id, Own { taken: r.get(0)?, place: lat.zip(lon) }))
                 })
             })
+            .collect()
+    }
+
+    /// All that people have said about days and places.
+    pub fn all_own(&self) -> Result<HashMap<i64, Own>> {
+        self.db
+            .prepare("SELECT id, own_taken, own_lat, own_lon FROM photos WHERE own_taken IS NOT NULL OR own_lat IS NOT NULL")?
+            .query_map([], |r| {
+                let (lat, lon): (Option<f64>, Option<f64>) = (r.get(2)?, r.get(3)?);
+                Ok((r.get(0)?, Own { taken: r.get(1)?, place: lat.zip(lon) }))
+            })?
             .collect()
     }
 
@@ -908,6 +933,25 @@ mod tests {
         l.set_own(&before).unwrap();
         let p = l.photos().unwrap().remove(1);
         assert_eq!((p.file.taken.as_str(), p.file.place), ("2026-01-01 00:00:00", Some((45.4, -75.7))));
+    }
+
+    #[test]
+    fn nothing_is_left_of_an_erased_photo() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("l.db");
+        let mut l = Library::open(&db).unwrap();
+        l.put(&[new("/private-name.jpg", "2026-01-01 10:00:00"), new("/b.jpg", "2026-01-02 10:00:00")]).unwrap();
+        let id = l.photos().unwrap().iter().find(|p| p.file.path == "/private-name.jpg").unwrap().id;
+        l.learn(id, "m", &[("text", "a secret word")]).unwrap();
+        l.tag(id, "Somebody Else").unwrap();
+        l.erase(&[id]).unwrap();
+        assert_eq!(l.files().unwrap().len(), 1);
+        for f in std::fs::read_dir(dir.path()).unwrap() {
+            let bytes = std::fs::read(f.unwrap().path()).unwrap();
+            for word in [&b"private-name"[..], b"secret word", b"Somebody Else"] {
+                assert!(!bytes.windows(word.len()).any(|w| w == word));
+            }
+        }
     }
 
     #[test]
