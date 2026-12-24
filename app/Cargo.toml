@@ -40,6 +40,8 @@ yaad-scan = { path = "../bricks/scan", default-features = false }
 yaad-streets = { path = "../bricks/streets" }
 yaad-thumb = { path = "../bricks/thumb", default-features = false }
 yaad-tidy = { path = "../bricks/tidy" }
+yaad-labels = { path = "../bricks/labels" }
+yaad-vault = { path = "../bricks/vault" }
 yaad-update = { path = "../bricks/update" }
 
 [dev-dependencies]

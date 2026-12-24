@@ -47,6 +47,8 @@ pub enum Goal {
     Photo(i64),
     Folder(String),
     Album(i64),
+    /// One that was locked.
+    Locked(String),
     Person(Who),
     /// All photos of a memory, or play it.
     Memory(String),

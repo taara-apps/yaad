@@ -219,6 +219,8 @@ pub enum Page {
     Thing(String),
     Memories,
     CleanUp,
+    /// The locked album, or one of the albums in it.
+    Locked(Option<String>),
     /// The one with this name: see `Tale`.
     Memory(String),
     People,
@@ -350,6 +352,9 @@ pub struct State {
     /// Newest first, Trash included.
     pub items: Vec<std::rc::Rc<Item>>,
     pub at: HashMap<i64, usize>,
+    /// What the locked album shows while it is open, and the album each photo
+    /// was locked with. Nothing else knows of these.
+    pub locked: Vec<(std::rc::Rc<Item>, Option<String>)>,
     pub albums: Vec<Album>,
     pub groups: Vec<String>,
     pub names: Names,
@@ -562,6 +567,9 @@ impl State {
     }
 
     pub fn get(&self, id: i64) -> Option<&std::rc::Rc<Item>> {
+        if id < 0 {
+            return self.locked.iter().map(|l| &l.0).find(|i| i.id() == id);
+        }
         self.at.get(&id).map(|&i| &self.items[i])
     }
 
@@ -687,6 +695,7 @@ impl State {
             Page::Folder(at) => pick(&|i| self.folders(i) == *at),
             Page::Place(at) => pick(&|i| i.spot.as_ref().is_some_and(|s| at.contains(s))),
             Page::Memory(id) => self.memory(id).map(|t| t.items).unwrap_or_default(),
+            Page::Locked(a) => self.locked.iter().filter(|l| a.is_none() || l.1 == *a).map(|l| l.0.clone()).collect(),
             Page::Things | Page::CleanUp | Page::Memories | Page::People | Page::Places | Page::Library | Page::Albums => Vec::new(),
         }
     }

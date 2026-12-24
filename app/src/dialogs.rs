@@ -85,6 +85,16 @@ pub fn album(ui: &Rc<Ui>, old: Option<i64>, ids: Vec<i64>) {
         body.append(&field);
     }
 
+    // Not for one that finds its photos by itself, and there must be some.
+    let lock = Rc::new(std::cell::Cell::new(false));
+    let some = !ids.is_empty() || was.as_ref().is_some_and(|a| !a.photos.is_empty());
+    if some && was.as_ref().is_none_or(|a| a.query.is_none()) {
+        let list = card();
+        let l = lock.clone();
+        list.append(&row("Lock This Album", "Encrypts its photos and hides them until you type your PIN", Some(&switch("Lock This Album", false, move |on| l.set(on)))));
+        body.append(&list);
+    }
+
     let acts = gtk::Box::builder().spacing(8).margin_top(16).margin_bottom(16).margin_start(24).margin_end(24).build();
     let bar = adw::ToolbarView::builder().content(&body).build();
     bar.add_top_bar(&adw::HeaderBar::new());
@@ -136,7 +146,11 @@ pub fn album(ui: &Rc<Ui>, old: Option<i64>, ids: Vec<i64>) {
             l.edit_album(a, &name, &group)
         });
         d.close();
-        if let (Some(id), false) = (id, ids.is_empty()) {
+        if let (Some(id), true) = (id, lock.get()) {
+            let mut all = ids.clone();
+            all.extend(me.state.borrow().album(id).iter().flat_map(|a| a.photos.iter()));
+            crate::locked::put(&me, all, Some((id, name)));
+        } else if let (Some(id), false) = (id, ids.is_empty()) {
             me.to_album(id, ids.clone(), true);
         } else if let (Some(id), None) = (id, old) {
             me.go(Page::Album(id));
@@ -190,9 +204,6 @@ pub fn add_to_album(ui: &Rc<Ui>, ids: Vec<i64>) {
     if ids.is_empty() {
         return;
     }
-    if !ui.state.borrow().albums.iter().any(|a| a.query.is_none()) {
-        return album(ui, None, ids);
-    }
     let vertical = gtk::Orientation::Vertical;
     let find = gtk::Entry::builder().placeholder_text("Search albums").primary_icon_name("system-search-symbolic").css_classes(["search"]).build();
     named(&find, "Search albums");
@@ -221,7 +232,8 @@ pub fn add_to_album(ui: &Rc<Ui>, ids: Vec<i64>) {
             .iter()
             .filter(|a| a.query.is_none() && (yaad_query::alike(text, &a.name) || yaad_query::alike(text, &a.group)))
             .collect();
-        if hits.is_empty() {
+        let locked = yaad_query::alike(text, "Locked Album");
+        if hits.is_empty() && !locked {
             let l = words("No album has this name.", "dim");
             l.set_xalign(0.5);
             return holder.append(&l);
@@ -250,11 +262,19 @@ pub fn add_to_album(ui: &Rc<Ui>, ids: Vec<i64>) {
             named(&row, &format!("{}, {}", a.name, counted(inside.iter())));
             list.append(&row);
         }
+        if locked {
+            let r = row("Locked Album", "Encrypts them, and hides them from Photos, Search and Memories", Some(gtk::Image::from_icon_name("yaad-lock-symbolic").upcast_ref()));
+            r.set_activatable(true);
+            list.append(&r);
+        }
         let to: Vec<i64> = hits.iter().map(|a| a.id).collect();
         let (me, ids) = (me.clone(), ids.clone());
         list.connect_row_activated(glib::clone!(#[weak] d, move |_, r| {
             d.close();
-            me.to_album(to[r.index() as usize], ids.clone(), true);
+            match to.get(r.index() as usize) {
+                Some(a) => me.to_album(*a, ids.clone(), true),
+                None => crate::locked::put(&me, ids.clone(), None),
+            }
         }));
         holder.append(&list);
     });
@@ -455,7 +475,7 @@ const TABS: [(&str, &str); 5] = [
 const MODELS: usize = 2;
 
 /// What people type for a setting that has another name.
-const ALSO: [(&str, &str); 19] = [
+const ALSO: [(&str, &str); 21] = [
     ("Clean Up", "duplicates copies blurry similar screenshots space"),
     ("Memories", "stories trips birthday slideshow"),
     ("Use the Internet", "online network offline map streets updates"),
@@ -466,10 +486,12 @@ const ALSO: [(&str, &str); 19] = [
     ("Check for Updates Automatically", "internet online network version"),
     ("Style", "dark mode light theme appearance colour color"),
     ("Watch for New Photos", "import folder"),
+    ("Save Labels With Photos", "xmp sidecar metadata export names tags places darktable digikam lightroom"),
     ("Fuzzy Search", "spelling typo mistakes"),
     ("Only When Plugged In", "battery power charger"),
     ("What Yaad Has Learned", "data privacy delete"),
     ("Remove Location", "gps privacy share place"),
+    ("PIN", "locked album password private hidden vault secret"),
     ("Blur Faces", "privacy share people hide"),
     ("Things", "tags labels"),
     ("Add a Model", "install"),
@@ -775,6 +797,14 @@ fn fill_general(ui: &Rc<Ui>, page: &gtk::Box) {
         me.send_folder();
     });
     library.append(&row("Watch for New Photos", "Adds photos when they arrive in the folder", Some(&s)));
+    let me = ui.clone();
+    let labels = ui.settings.borrow().labels;
+    let s = switch("Save Labels With Photos", labels, move |on| {
+        me.settings.borrow_mut().labels = on;
+        me.settings.borrow().save();
+        me.labels_soon();
+    });
+    library.append(&row("Save Labels With Photos", "Writes names, tags and places to XMP files that other apps can read", Some(&s)));
     // `folder_row` takes the first of two rows out before it adds one.
     library.prepend(&row("", "", None));
     folder_row(ui, &library);
@@ -905,6 +935,12 @@ fn fill_privacy(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
     list.append(&row("Detailed Street Maps", "Downloads the map of the places you look at. openstreetmap.org sees which part of the map that is, and your IP address, but not your photos.", Some(&map)));
     list.append(&row(crate::updates::AUTO, crate::updates::AUTO_ABOUT, Some(&update)));
     crate::share::rows(ui, &group(page, "When You Share"));
+    if crate::locked::vault(ui).is_some() {
+        let change = gtk::Button::builder().label("Change…").valign(gtk::Align::Center).build();
+        let me = ui.clone();
+        change.connect_clicked(move |_| crate::locked::change_password(&me));
+        group(page, "Locked Album").append(&row("PIN", "Opens the locked album. Nobody can reset it.", Some(change.upcast_ref())));
+    }
     let go = go.clone();
     ui.fetching.replace(Some(Box::new(move || go(3, None))));
 }

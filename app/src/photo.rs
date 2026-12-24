@@ -25,6 +25,9 @@ pub fn make(path: &Path, size: u32) -> Result<Pixels, String> {
     if let Some(face) = crate::eyes::square(path, size) {
         return face;
     }
+    if let Some(done) = crate::locked::picture(path, size) {
+        return done;
+    }
     if film::is(path) {
         return of_film(path, size).map(|f| f.2);
     }
@@ -95,6 +98,7 @@ fn film_at(path: &Path, size: &str) -> Result<((u32, u32), f64, Pixels), String>
 
 /// What the sensor saw.
 pub fn develop(path: &Path, size: u32) -> Result<Pixels, String> {
+    crate::locked::whole(path)?;
     static ONE: Mutex<()> = Mutex::new(());
     let _alone = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let (_, img) = other_yaad::<2>(DEVELOP, path, &size.to_string()).ok_or("this RAW file can't be developed")?;

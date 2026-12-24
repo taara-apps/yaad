@@ -258,13 +258,30 @@ fn watch_folder(folder: &Path, touch: Sender<Files>) -> Option<notify::Recommend
         use notify::EventKind::{Access, Modify};
         use notify::event::ModifyKind::Metadata;
         // Looking at a photo isn't changing it.
-        if e.is_ok_and(|e| !matches!(e.kind, Access(_) | Modify(Metadata(_)))) {
+        let labels = |p: &std::path::PathBuf| p.extension().is_some_and(|e| e == "xmp");
+        if e.is_ok_and(|e| !matches!(e.kind, Access(_) | Modify(Metadata(_))) && !e.paths.iter().all(labels)) {
             let _ = touch.send(Files::Touched);
         }
     })
     .ok()?;
     w.watch(folder, notify::RecursiveMode::Recursive).ok()?;
     Some(w)
+}
+
+/// What the library keeps of a file.
+pub fn new(f: yaad_scan::Found, path: String) -> New {
+    New {
+        path,
+        size: f.size,
+        modified: f.modified,
+        taken: f.taken,
+        width: f.width,
+        height: f.height,
+        place: f.place,
+        camera: f.camera,
+        exposure: f.exposure,
+        length: f.length,
+    }
 }
 
 /// Bring the library up to date with the folder.
@@ -290,18 +307,7 @@ fn scan(lib: &mut Library, folder: &Path, tell: &async_channel::Sender<Event>) -
             continue;
         }
         match crate::photo::read(&path) {
-            Ok(f) => fresh.push(New {
-                path: name.to_owned(),
-                size: f.size,
-                modified: f.modified,
-                taken: f.taken,
-                width: f.width,
-                height: f.height,
-                place: f.place,
-                camera: f.camera,
-                exposure: f.exposure,
-                length: f.length,
-            }),
+            Ok(f) => fresh.push(new(f, name.to_owned())),
             Err(e) => eprintln!("yaad: {name}: {e}"),
         }
         if fresh.len() == 200 {

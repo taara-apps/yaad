@@ -409,8 +409,11 @@ impl Viewer {
 
     pub fn open(self: &Rc<Self>, id: i64, list: Vec<i64>) {
         self.list.replace(list);
-        let bin = self.ui().is_some_and(|ui| ui.state.borrow().get(id).is_some_and(|i| i.photo.trashed.is_some()));
+        // The numbers of locked photos are below 0. Like those in the Trash,
+        // they can only go back.
+        let bin = id < 0 || self.ui().is_some_and(|ui| ui.state.borrow().get(id).is_some_and(|i| i.photo.trashed.is_some()));
         self.bin.set(bin);
+        self.restore.set_label(if id < 0 { "Move Out" } else { "Restore" });
         self.restore.set_visible(bin);
         self.heart.set_visible(!bin);
         self.delete.set_visible(!bin);
@@ -544,8 +547,10 @@ impl Viewer {
     }
 
     fn restore(self: &Rc<Self>) {
-        if let (Some(ui), Some(id)) = (self.ui(), self.now.get()) {
-            ui.restore(vec![id]);
+        match (self.ui(), self.now.get()) {
+            (Some(ui), Some(id)) if id < 0 => crate::locked::move_out(&ui, vec![id]),
+            (Some(ui), Some(id)) => ui.restore(vec![id]),
+            _ => {}
         }
     }
 
@@ -563,7 +568,7 @@ impl Viewer {
     /// The library changed: the photo may have, too, or be gone.
     pub fn refresh(self: &Rc<Self>) {
         let (Some(ui), Some(id)) = (self.ui(), self.now.get()) else { return };
-        let here = |id: i64| ui.state.borrow().get(id).is_some_and(|i| i.photo.trashed.is_some() == self.bin.get());
+        let here = |id: i64| ui.state.borrow().get(id).is_some_and(|i| id < 0 || i.photo.trashed.is_some() == self.bin.get());
         let old = self.list.borrow().clone();
         let at = old.iter().position(|i| *i == id).unwrap_or(0);
         let next = old[at..].iter().chain(old[..at].iter().rev()).copied().find(|i| here(*i));
@@ -594,6 +599,10 @@ impl Viewer {
         self.kind.set(0);
         self.fine.set(0);
         match item.photo.file.length {
+            Some(long) if id < 0 => {
+                self.player.close();
+                self.unlocked(&ui, item.key.0.clone(), move |v, file| v.player.open(file, long));
+            }
             Some(long) => self.player.open(&item.key.0, long),
             None => self.player.close(),
         }
@@ -607,6 +616,33 @@ impl Viewer {
         self.tabs(&item);
         self.strip(&ui, id);
         self.look_around(id);
+    }
+
+    /// A locked film has to be made readable first. For others, `then` runs at
+    /// once.
+    fn unlocked(self: &Rc<Self>, ui: &Rc<Ui>, file: String, then: impl Fn(&Rc<Self>, &str) + 'static) {
+        if !crate::locked::inside(file.as_ref()) {
+            return then(self, &file);
+        }
+        let (me, ui, id, path) = (self.clone(), ui.clone(), self.now.get(), file.clone());
+        glib::spawn_future_local(async move {
+            let done = gtk::gio::spawn_blocking(move || crate::locked::whole(path.as_ref())).await;
+            if me.now.get() != id {
+                return;
+            }
+            match done {
+                Ok(Ok(())) => then(&me, &file),
+                Ok(Err(e)) => ui.say(&format!("The video can’t be opened. {e}"), None::<fn(&Rc<Ui>)>),
+                Err(_) => ui.say("The video can’t be opened", None::<fn(&Rc<Ui>)>),
+            }
+        });
+    }
+
+    /// Nothing of what was shown stays in memory.
+    pub fn forget(&self) {
+        self.ready.borrow_mut().clear();
+        self.slot.picture.set_paintable(gtk::gdk::Paintable::NONE);
+        clear(&self.film);
     }
 
     /// Ask what looks like this photo, if somebody stays with it.
@@ -675,14 +711,13 @@ impl Viewer {
             let b = gtk::Button::builder().child(&b).tooltip_text("Play the Live Photo").focus_on_click(false).css_classes(["flat"]).build();
             let (me, file) = (Rc::downgrade(self), film.key.0.clone());
             b.connect_clicked(move |_| {
-                if let Some(me) = me.upgrade() {
-                    me.zoom_to(1.0);
-                    me.player.once(&file);
-                }
+                let Some((me, ui)) = me.upgrade().and_then(|me| Some((me.clone(), me.ui()?))) else { return };
+                me.zoom_to(1.0);
+                me.unlocked(&ui, file.clone(), |v, file| v.player.once(file));
             });
             self.kinds.append(&b);
         }
-        let all: Vec<_> = std::iter::once(item).chain(&item.others).enumerate().filter(|(_, f)| !f.is_video()).collect();
+        let all: Vec<_> = std::iter::once(item).chain(&item.others).enumerate().filter(|(_, f)| !f.is_video() && !f.key.0.ends_with(".xmp")).collect();
         if all.len() < 2 {
             return;
         }
@@ -1017,6 +1052,13 @@ impl Viewer {
         }
         fact(&file, "yaad-photos-symbolic", &name, &about);
         let dir = std::path::Path::new(&item.key.0).parent().unwrap_or(std::path::Path::new("/"));
-        fact(&file, "yaad-album-symbolic", &crate::dialogs::short(dir), "");
+        if item.id() < 0 {
+            fact(&file, "yaad-lock-symbolic", "Encrypted in the locked album", "");
+        } else {
+            fact(&file, "yaad-album-symbolic", &crate::dialogs::short(dir), "");
+        }
+        if let Some(name) = ui.beside.of(&item.key.0) {
+            fact(&file, "yaad-thing-symbolic", "Labels saved with the photo", &name);
+        }
     }
 }

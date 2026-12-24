@@ -236,10 +236,19 @@ impl Thumbs {
 /// The camera's own small copy, if there is nothing better in the cache.
 fn first(cache: &Path, (key, size): &Copy) -> Option<gdk::MemoryTexture> {
     let path = Path::new(&key.0);
-    if yaad_thumb::place(cache, path, key.1, side(size)).exists() {
+    if crate::locked::inside(path) || yaad_thumb::place(cache, path, key.1, side(size)).exists() {
         return None;
     }
     crate::photo::first(path).map(to_texture)
+}
+
+/// Takes the copies of these photos out of the cache.
+pub fn forget_files(cache: &Path, files: &[(PathBuf, i64)]) {
+    for (path, modified) in files {
+        for size in [SIZE, LARGE[0], LARGE[1]] {
+            let _ = std::fs::remove_file(yaad_thumb::place(cache, path, *modified, size));
+        }
+    }
 }
 
 /// How large the copy in the cache is. A little small does no harm.
@@ -252,7 +261,13 @@ fn side((w, h): &Size) -> u32 {
 /// nothing left to do for the drawing but to copy it.
 fn texture(cache: &Path, (key, size): &Copy) -> Result<gdk::MemoryTexture, String> {
     let (w, h) = size;
-    let small = yaad_thumb::cached(cache, key.0.as_ref(), key.1, side(size), crate::photo::make)?;
+    let path = Path::new(&key.0);
+    // Locked photos leave nothing in the cache.
+    let small = if crate::locked::inside(path) {
+        crate::locked::small(path)?
+    } else {
+        yaad_thumb::cached(cache, path, key.1, side(size), crate::photo::make)?
+    };
     let whole = (*w, *h) == (0, 0);
     Ok(to_texture(if whole { yaad_thumb::make(&small, SIZE)? } else { yaad_thumb::exact(&small, *w, *h)? }))
 }

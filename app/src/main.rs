@@ -9,6 +9,8 @@ mod gentle;
 mod get;
 mod grid;
 mod import;
+mod labels;
+mod locked;
 mod look;
 mod map;
 mod people;

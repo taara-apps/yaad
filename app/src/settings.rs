@@ -11,10 +11,14 @@ use yaad_choose::{Computer, Level};
 #[serde(default)]
 pub struct Settings {
     pub folder: PathBuf,
+    /// Where the locked album is, if there is one.
+    pub locked: Option<PathBuf>,
     /// `system`, `light` or `dark`.
     pub style: String,
     pub stack: bool,
     pub watch: bool,
+    /// Write names, tags and places to files beside the photos.
+    pub labels: bool,
     pub plugged: bool,
     /// Pause the models while the processor is hot.
     pub cool: bool,
@@ -67,9 +71,11 @@ impl Default for Settings {
         Settings {
             folder: glib::user_special_dir(glib::UserDirectory::Pictures)
                 .unwrap_or_else(|| glib::home_dir().join("Pictures")),
+            locked: None,
             style: "system".into(),
             stack: true,
             watch: true,
+            labels: true,
             plugged: true,
             cool: true,
             power: "auto".into(),

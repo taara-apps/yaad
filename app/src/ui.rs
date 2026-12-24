@@ -56,6 +56,8 @@ pub struct Ui {
     pub toasts: adw::ToastOverlay,
     /// Photos are being copied into the library.
     pub importing: Cell<bool>,
+    /// The files with labels beside the photos.
+    pub beside: crate::labels::Beside,
     /// The last message with an Undo.
     undo: glib::WeakRef<adw::Toast>,
     split: adw::OverlaySplitView,
@@ -152,6 +154,7 @@ impl Ui {
         let lib = Library::open(&db).map_err(|e| e.to_string())?;
         let settings = Settings::load();
         crate::share::tidy();
+        crate::locked::shut();
         crate::look::style(&settings.style);
         let cache = glib::user_cache_dir().join("yaad");
         let thumbs = Thumbs::new(cache.join("thumbs"));
@@ -398,6 +401,7 @@ impl Ui {
             fetch: Default::default(),
             fetching: RefCell::default(),
             importing: Cell::new(false),
+            beside: Default::default(),
             memory: gio::MemoryMonitor::dup_default(),
             power: gio::PowerProfileMonitor::get_default(),
             redraw: false.into(),
@@ -421,6 +425,7 @@ impl Ui {
                 let (width, height) = w.default_size();
                 me.settings.borrow_mut().window = Some((width, height, w.is_maximized()));
                 me.settings.borrow().save();
+                me.lock();
             }
             glib::Propagation::Proceed
         });
@@ -623,10 +628,13 @@ impl Ui {
             Ok(all) => {
                 let mut state = State::new(all, &self.settings.borrow());
                 state.sense = self.sense.clone();
+                // The library doesn't know of these.
+                state.locked = std::mem::take(&mut self.state.borrow_mut().locked);
                 self.state.replace(state);
                 self.nobody();
                 self.viewer.refresh();
                 self.later();
+                self.labels_soon();
             }
             Err(e) => self.say(&format!("The library can't be read: {e}"), None::<fn(&Rc<Ui>)>),
         }
@@ -664,6 +672,7 @@ impl Ui {
                 f(&mut self.state.borrow_mut(), t);
                 self.viewer.refresh();
                 self.later();
+                self.labels_soon();
                 crate::times::say("change", start);
                 true
             }
@@ -850,6 +859,7 @@ impl Ui {
                 self.viewer.open(id, list);
             }
             Did::Cover(Goal::Thing(t)) => self.go(Page::Thing(t)),
+            Did::Cover(Goal::Locked(a)) => self.go(Page::Locked(Some(a))),
             Did::Cover(Goal::Album(a)) => self.go(Page::Album(a)),
             Did::Cover(Goal::Person(who)) => self.go(Page::Person(who)),
             Did::Cover(Goal::Memory(id)) => self.go(Page::Memory(id)),
@@ -983,6 +993,7 @@ impl Ui {
                 trail.extend((0..at.len()).map(|n| Page::Folder(at[..n].to_vec())));
             }
             Page::Album(_) if old == Page::Albums => trail.push(old),
+            Page::Locked(Some(_)) => trail.push(old),
             // On a phone, these are inside Library.
             _ if self.room.get() == Room::Phone && !root(&page) => {
                 trail.clear();
@@ -1170,7 +1181,10 @@ impl Ui {
                 Key::Escape if picking => me.select(false),
                 Key::Delete if picking => {
                     let ids = me.picks();
-                    if *me.page.borrow() == Page::Trash {
+                    let locked = matches!(*me.page.borrow(), Page::Locked(_));
+                    if locked {
+                        crate::locked::delete(&me, ids);
+                    } else if *me.page.borrow() == Page::Trash {
                         me.throw_away(ids);
                     } else {
                         me.select(false);
@@ -1309,7 +1323,7 @@ impl Ui {
         let page = self.page.borrow();
         let grid = match *page {
             Page::Photos => self.group.get() == Group::All,
-            Page::Search | Page::Videos | Page::Favourites | Page::Trash | Page::Album(_) | Page::Thing(_) | Page::Person(_) | Page::Place(_) | Page::Memory(_) | Page::Folder(_) => true,
+            Page::Search | Page::Videos | Page::Favourites | Page::Trash | Page::Album(_) | Page::Thing(_) | Page::Person(_) | Page::Place(_) | Page::Memory(_) | Page::Folder(_) | Page::Locked(_) => true,
             _ => false,
         };
         grid && !self.shown().is_empty()
@@ -1368,6 +1382,14 @@ impl Ui {
         if gone {
             self.page.replace(Page::Photos);
             self.trail.borrow_mut().clear();
+        }
+        // So can one inside the locked album.
+        if matches!(&*self.page.borrow(), Page::Locked(Some(a)) if !self.state.borrow().locked.iter().any(|l| l.1.as_ref() == Some(a))) {
+            self.trail.borrow_mut().pop();
+            self.page.replace(Page::Locked(None));
+        }
+        if !matches!(*self.page.borrow(), Page::Locked(_)) {
+            self.lock();
         }
         // Several parts ask for the same: find it once.
         self.drawing.replace(Some(Asked::default()));
@@ -1497,6 +1519,8 @@ impl Ui {
             Page::Memory(id) => (state.memory(id).map(|t| t.title).unwrap_or_default(), n()),
             Page::Album(a) => (state.album(*a).map(|a| a.name.clone()).unwrap_or_default(), n()),
             Page::Trash => ("Trash".into(), n()),
+            Page::Locked(None) => ("Locked Album".into(), if crate::locked::is_open() { n() } else { String::new() }),
+            Page::Locked(Some(a)) => (a.clone(), n()),
             Page::Library => ("Library".into(), String::new()),
         }
     }
@@ -1533,9 +1557,9 @@ impl Ui {
         }
         all.push(("Explore", explore));
         all.push(("Albums", vec![("All Albums".to_owned(), "yaad-library-symbolic", Page::Albums, s.albums.len())]));
-        let mut tidy = vec![("Trash".to_owned(), "yaad-trash-symbolic", Page::Trash, s.items.len() - live)];
+        let mut tidy = vec![("Locked Album".to_owned(), "yaad-lock-symbolic", Page::Locked(None), 0), ("Trash".to_owned(), "yaad-trash-symbolic", Page::Trash, s.items.len() - live)];
         if clean {
-            tidy.insert(0, ("Clean Up".to_owned(), "yaad-stack-symbolic", Page::CleanUp, self.scraps(&s).len()));
+            tidy.insert(1, ("Clean Up".to_owned(), "yaad-stack-symbolic", Page::CleanUp, self.scraps(&s).len()));
         }
         all.push(("Tidy", tidy));
         all
@@ -1571,8 +1595,8 @@ impl Ui {
             for (name, icon, to, count) in items {
                 let row = self.place_row(name, icon, *count, false);
                 list.append(&row);
-                let folder = matches!((to, &page), (Page::Folder(_), Page::Folder(_)));
-                if *to == page || folder {
+                let inside = matches!((to, &page), (Page::Folder(_), Page::Folder(_)) | (Page::Locked(_), Page::Locked(_)));
+                if *to == page || inside {
                     here(&row);
                 }
             }
@@ -1919,6 +1943,10 @@ impl Ui {
         }
         let shown = self.shown();
         self.action_bar(&page);
+        if matches!(page, Page::Locked(_)) && !crate::locked::is_open() {
+            crate::locked::fill(self, &self.note);
+            return self.pages.set_visible_child_name("note");
+        }
         let covers = match &page {
             Page::Things => true,
             Page::Memories => !self.state.borrow().memories().is_empty(),
@@ -2049,6 +2077,22 @@ impl Ui {
                     });
                     self.covers(&mut lines, covers.collect(), inner, 140, 1.0);
                 }
+            }
+            Page::Locked(None) => {
+                lines.push(Line::Space(24));
+                let state = self.state.borrow();
+                let names: BTreeSet<&String> = state.locked.iter().filter_map(|l| l.1.as_ref()).collect();
+                let covers = names.iter().map(|name| {
+                    let l = state.on(&Page::Locked(Some((*name).clone())), "");
+                    cover(&l, (*name).clone(), counted(l.iter()), Goal::Locked((*name).clone()))
+                });
+                self.covers(&mut lines, covers.collect(), inner, 200, 0.75);
+                let alone: Vec<_> = state.locked.iter().filter(|l| l.1.is_none()).map(|l| l.0.clone()).collect();
+                if !names.is_empty() && !alone.is_empty() {
+                    lines.push(Line::Space(24));
+                }
+                drop(state);
+                self.wall(&mut lines, &alone, inner, &[], None);
             }
             Page::CleanUp => {
                 lines.push(Line::Space(24));
@@ -2387,6 +2431,10 @@ impl Ui {
             });
             return last(button(make("Delete…", "yaad-trash-symbolic", "danger"), |ui, ids| ui.throw_away(ids)));
         }
+        if matches!(page, Page::Locked(_)) {
+            button(make("Move Out", "yaad-back-symbolic", "suggested-action"), crate::locked::move_out);
+            return last(button(make("Delete…", "yaad-trash-symbolic", "danger"), crate::locked::delete));
+        }
         button(make("Share…", "yaad-share-symbolic", "suggested-action"), |ui, ids| crate::share::ask(ui, &ids));
         button(make("Favourite", "yaad-heart-symbolic", "fill"), |ui, ids| {
             ui.select(false);
@@ -2445,6 +2493,11 @@ impl Ui {
                 "No Favourites Yet",
                 "The photos you like, all in one place.".into(),
                 &["Open a photo you love", "Select the heart", "Come back here to see them all"],
+            ),
+            Page::Locked(_) => (
+                "Nothing Is Locked",
+                "Photos that only you should see go here.".into(),
+                &["Select photos", "Press Add to Album", "Choose Locked Album"],
             ),
             Page::CleanUp => ("All Tidy", "Yaad looks again when you add photos.".into(), &[]),
             Page::Memories => ("No Memories Yet", "Yaad makes short stories of your trips, full days and people. They come as your library grows.".into(), &[]),
