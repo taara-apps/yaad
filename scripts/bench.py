@@ -1,36 +1,53 @@
 #!/usr/bin/env python3
-"""How fast is Yaad with a large library, and how much does it ask of the computer?
+"""How good is Yaad with a large library? Three marks, each from 0 to 100:
+
+    Speed   do I have to wait?
+    Load    does my computer notice it?
+    Trust   does it show the right thing, and keep my photos safe?
+
+In Speed and Load, 50 is good, and 100 is so little that nobody can notice it.
+Trust is the part of the checks that it passes. The score is the lowest of
+the three: being quick doesn't make up for being wrong.
 
     cargo build --release
     scripts/bench.py FOLDER        # makes test photos there the first time
 
 Starts the app by itself in a hidden window (needs Xvfb, openbox, xdotool,
-ImageMagick and Python's Pillow and piexif) with a home of its own: your photos
-and settings are not touched. The goals below are for a computer with four
-cores and no graphics card. Each result between "full" and "none" counts in part.
+ImageMagick and Python's Pillow, piexif and pillow-heif) with a home of its
+own: your photos and settings are not touched. The marks are for a computer
+with four cores and no graphics card.
 """
-import io, os, random, re, shutil, signal, sqlite3, subprocess as sp, sys, time
+import io, math, os, random, re, shutil, signal, sqlite3, struct, subprocess as sp, sys, time
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import piexif
+import pillow_heif
 from PIL import Image, ImageDraw, ImageFilter
 
 PHOTOS = 20_000
-#        name                                              unit  full   none  points
-GOALS = {
-    "first":  ("20,000 new photos: found and looked at",   "s",    90,   240,  10),
-    "start":  ("start until the photos are there",         "s",   1.0,   4.0,  10),
-    "idle":   ("processor use when nothing happens",       "%",   0.2,   3.0,  10),
-    "memory": ("most memory ever used, after all of this",  "MB",  350,   900,  15),
-    "scroll": ("work for a frame while scrolling, p95",    "ms", 16.7,  50.0,  10),
-    "empty":  ("empty places 0.5 s after a fast scroll",   "%",     0,    20,  10),
-    "resize": ("longest wait while the window is resized", "ms",  100,   600,  10),
-    "search": ("longest wait while typing a search",       "ms",  100,   600,  10),
-    "mark":   ("longest wait after making a favourite",    "ms",  100,   600,   5),
-    "jump":   ("from a click on a year to its photos",     "ms",  700,  2500,   5),
-    "open":   ("a 24 megapixel photo is sharp",            "ms",  500,  2000,   5),
+MARKS = {  #  what it is                                          unit   100    50
+    "Speed": {
+        "start":  ("start until the photos are there",            "s",  0.15,    1),
+        "scroll": ("work for a frame while scrolling, p95",       "ms",    4, 16.7),
+        "resize": ("longest wait while the window is resized",    "ms", 16.7,  100),
+        "search": ("longest wait while typing a search",          "ms", 16.7,  100),
+        "mark":   ("longest wait after making a favourite",       "ms", 16.7,  100),
+        "jump":   ("from a click on a year to its photos",        "ms",  100,  700),
+        "jpeg":   ("a JPEG of 24 megapixels is sharp",            "ms",   50,  500),
+        "heic":   ("a HEIC of 24 megapixels is sharp",            "ms",   50,  500),
+        "raw":    ("a RAW of 24 megapixels is developed",         "ms",  200, 2000),
+    },
+    "Load": {
+        "work":   ("processor time for 20,000 new photos",        "s",    10,  100),
+        "idle":   ("processor use when nothing happens",          "%",  0.05,  0.5),
+        "rest":   ("memory in use after browsing",                "MB",  100,  300),
+        "peak":   ("most memory ever used",                       "MB",  150,  500),
+        "disk":   ("what it keeps on the disk",                   "MB",   20,  200),
+        "size":   ("the program itself",                          "MB",   15,  100),
+    },
 }
+RED, BLUE = (200, 40, 40), (40, 40, 200)
 PAGE, MISSING = bytes((241, 243, 245)), bytes((228, 232, 235))
 DISPLAY, W, H = ":87", 1280, 860
 APP = os.environ.get("YAAD", Path(__file__).resolve().parent.parent / "target/release/yaad")
@@ -57,8 +74,54 @@ def make(folder):
         to.mkdir(parents=True, exist_ok=True)
         when = piexif.dump({"Exif": {36867: f"{t:%Y:%m:%d %H:%M:%S}".encode()}})
         piexif.insert(when, pictures[n % 60], str(to / f"{n}.jpg"))
-    big = Image.effect_noise((750, 500), 60).convert("RGB").resize((6000, 4000))
-    big.save(folder / "large.jpg", quality=92, exif=piexif.dump({"Exif": {36867: b"2027:01:01 12:00:00"}}))
+
+
+def make_special(folder):
+    """One photo of 24 megapixels in each kind of file, red on the left and
+    blue on the right, and some files that are broken."""
+    exif = lambda day: piexif.dump({"Exif": {36867: f"2027:01:{day:02} 12:00:00".encode()}})
+    folder.mkdir(parents=True, exist_ok=True)
+    big = Image.effect_noise((750, 500), 60).convert("RGB").resize((6000, 4000)).convert("RGB").resize((6000, 4000))
+    big = Image.blend(big, Image.new("RGB", (6000, 4000), RED), 0.7)
+    big.paste(Image.blend(big.crop((3000, 0, 6000, 4000)), Image.new("RGB", (3000, 4000), BLUE), 0.9), (3000, 0))
+    big.save(folder / "large.jpg", quality=92, exif=exif(3))
+    pillow_heif.from_pillow(big).save(folder / "phone.heic", quality=80, exif=exif(2))
+    big.save(folder / "camera.jpg", quality=92, exif=exif(1))
+    (folder / "camera.dng").write_bytes(dng(6000, 4000))
+    (folder / "broken.jpg").write_bytes(b"\xff\xd8\xff" + bytes(5000))
+    (folder / "broken.heic").write_bytes((folder / "phone.heic").read_bytes()[:300])
+    (folder / "broken.nef").write_bytes(b"II*\0" + b"\xff" * 5000)
+    (folder / "words.png").write_text("not a picture")
+
+
+def dng(w, h):
+    """What a sensor saw: red on the left, blue on the right."""
+    def row(y):
+        left, right = ([40000, 4000], [4000, 4000]) if y == 0 else ([4000, 4000], [4000, 40000])
+        return struct.pack("<2H", *left) * (w // 4) + struct.pack("<2H", *right) * (w // 4)
+    pixels = (row(0) + row(1)) * (h // 2)
+    matrix = [3240454, -1537139, -498531, -969266, 1876011, 41556, 55643, -204026, 1057225]
+    L, S, A, B, Q, I = 4, 3, 2, 1, 5, 10
+    tags = [(254, L, [0]), (256, L, [w]), (257, L, [h]), (258, S, [16]), (259, S, [1]), (262, S, [32803]),
+            (271, A, b"Yaad\0"), (272, A, b"Test\0"), (273, L, [0]), (274, S, [1]), (277, S, [1]), (278, L, [h]),
+            (279, L, [len(pixels)]), (33421, S, [2, 2]), (33422, B, bytes([0, 1, 1, 2])), (50706, B, bytes([1, 4, 0, 0])),
+            (50708, A, b"Yaad Test\0"), (50714, S, [0]), (50717, L, [65535]),
+            (50721, I, [n for m in matrix for n in (m, 1000000)]), (50728, Q, [1] * 6), (50778, S, [21])]
+    form = {L: "I", S: "H", Q: "I", I: "i"}
+    data = [d if isinstance(d, bytes) else struct.pack(f"<{len(d)}{form[k]}", *d) for _, k, d in tags]
+    more = 8 + 2 + len(tags) * 12 + 4
+    start = more + sum(len(d) + len(d) % 2 for d in data if len(d) > 4)
+    data[8] = struct.pack("<I", start)
+    head, tail = struct.pack("<2sHIH", b"II", 42, 8, len(tags)), b""
+    for (tag, kind, d), raw in zip(tags, data):
+        many = len(d) // 2 if kind in (Q, I) else len(d)
+        head += struct.pack("<HHI", tag, kind, many)
+        if len(raw) > 4:
+            head += struct.pack("<I", more + len(tail))
+            tail += raw + bytes(len(raw) % 2)
+        else:
+            head += raw.ljust(4, b"\0")
+    return head + bytes(4) + tail + pixels
 
 
 def share(img, *colours):
@@ -99,6 +162,24 @@ class App:
         f = Path(f"/proc/{self.p.pid}/stat").read_text().rsplit(")", 1)[1].split()
         return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
 
+    def memory(self, what):
+        return int(re.search(what + r":\s+(\d+)", Path(f"/proc/{self.p.pid}/status").read_text())[1]) / 1024
+
+    def with_children(self, seconds):
+        """The most memory that it and the programs it started had at one time."""
+        most, until = 0, time.time() + seconds
+        while time.time() < until:
+            ids = [self.p.pid, *map(int, Path(f"/proc/{self.p.pid}/task/{self.p.pid}/children").read_text().split())]
+            now = 0
+            for i in ids:
+                try:
+                    now += int(re.search(r"VmRSS:\s+(\d+)", Path(f"/proc/{i}/status").read_text())[1]) / 1024
+                except (OSError, TypeError):
+                    pass  # it's gone
+            most = max(most, now)
+            time.sleep(0.02)
+        return most
+
     def quiet(self):
         """Wait until it has nothing to do."""
         while True:
@@ -119,6 +200,17 @@ class App:
     def empty(self):
         """How much of the photos' part of the window has the colour of a missing photo."""
         return 100 * share(self.shot().crop((340, 80, W - 70, H - 20)), MISSING)
+
+
+def red_and_blue(app):
+    """Does the photo that is open have the right colours in the right places?"""
+    img = app.shot()
+    a, b = img.getpixel((250, 430)), img.getpixel((720, 430))
+    return a[0] > a[2] + 60 and b[2] > b[0] + 60
+
+
+def all_files(folder):
+    return sorted((str(f), f.stat().st_size, f.stat().st_mtime_ns) for f in folder.rglob("*") if f.is_file())
 
 
 def photos_there(app):
@@ -148,26 +240,31 @@ def still(app, seconds):
 
 
 def measure(base):
-    got = {}
+    got, right = {}, {}
     photos, home = base / "photos", base / "home"
     if not (base / "made").exists():
         print("Making test photos…", flush=True)
         make(photos)
         (base / "made").touch()
+    if not (photos / "special").exists():
+        (photos / "large.jpg").unlink(missing_ok=True)
+        make_special(photos / "special")
     shutil.rmtree(home, ignore_errors=True)
     home.mkdir()
+    before = all_files(photos)
     app = App(home, photos)
 
     app.start()
     time.sleep(3)
     app.window()
     app.quiet()
-    got["first"] = time.time() - app.began - 1
+    got["work"] = app.cpu()
+    peak = app.memory("VmHWM")
     app.stop()
     db = sqlite3.connect(home / ".local/share/yaad/library.db")
     there = db.execute("SELECT count(*), count(hash) FROM photos WHERE NOT missing").fetchone()
-    if there != (PHOTOS + 1, PHOTOS + 1):
-        sys.exit(f"Only {there} of {PHOTOS + 1} photos were found and looked at")
+    right["finds every photo, and no broken file"] = there[0] == PHOTOS + 4
+    right["looks at each photo once, a RAW and its JPEG as one"] = there[1] == PHOTOS + 3
 
     starts = []
     for _ in range(3):
@@ -196,7 +293,7 @@ def measure(base):
     time.sleep(0.5)
     frames = sorted(t for w, k, t in app.times(since) if k == "frame")
     got["scroll"] = frames[int(len(frames) * 0.95)]
-    got["empty"] = max(empty)
+    right["no empty places half a second after a fast scroll"] = max(empty) == 0
     since = time.time()
     for i in range(30):
         app.x("windowsize", app.w, W + i * 8, H)
@@ -225,22 +322,48 @@ def measure(base):
     since = time.time()
     app.x("key", "f")
     time.sleep(1)
-    app.x("key", "f")
-    time.sleep(1)
     got["mark"] = max(t for _, k, t in app.times(since) if k in ("change", "reload", "draw", "frame"))
-    got["memory"] = int(re.search(r"VmHWM:\s+(\d+)", Path(f"/proc/{app.p.pid}/status").read_text())[1]) / 1024
-    app.stop()
+    app.x("key", "Escape")
+    time.sleep(1)
+    got["rest"] = app.memory("VmRSS")
+    peak = max(peak, app.memory("VmHWM"))
+    app.p.kill()  # as if the power went
+    app.p.wait()
+    kept = db.execute("SELECT count(*) FROM photos WHERE favourite").fetchone()[0]
+    right["a favourite is kept when the power goes"] = kept == 1
 
     app.start()
     photos_there(app)
     app.window()
-    since = time.time()
-    app.x("mousemove", "--window", app.w, 420, 250, "click", 1)
-    time.sleep(3)
-    got["open"] = max((t for _, k, t in app.times(since) if k == "open"), default=9999)
-    app.shot().save(base / "open.png")
+    for name, how in [
+        ("jpeg", ("mousemove", "--window", app.w, 420, 250, "click", 1)),
+        ("heic", ("key", "Right")),
+        ("camera", ("key", "Right")),
+        ("raw", ("mousemove", "--window", app.w, 110, 763, "click", 1)),
+    ]:
+        since = time.time()
+        app.x(*how)
+        peak = max(peak, app.with_children(3))
+        opened = [t for _, k, t in app.times(since) if k == "open"]
+        app.shot().save(base / f"{name}.png")
+        if name != "camera":
+            got[name] = max(opened, default=9999)
+            right[f"a {name.upper()} photo has the right colours"] = bool(opened) and red_and_blue(app)
+    right["still runs after all of this"] = app.p.poll() is None
+    peak = max(peak, app.memory("VmHWM"))
     app.stop()
-    return got
+    right["the photos are as they were"] = all_files(photos) == before
+    got["peak"] = peak
+    kept = [f for part in (".cache", ".local") for f in (home / part).rglob("*") if f.is_file()]
+    got["disk"] = sum(f.stat().st_size for f in kept) / 1e6
+    got["size"] = Path(APP).stat().st_size / 1e6
+    return got, right
+
+
+def mark(value, best, good):
+    """50 for good, 100 for best; half as much is always worth the same."""
+    part = math.log(good / max(value, best)) / math.log(good / best)
+    return max(0, 50 + 50 * part)
 
 
 def main():
@@ -252,16 +375,24 @@ def main():
     time.sleep(1)
     wm = sp.Popen(["openbox"], env={**os.environ, "DISPLAY": DISPLAY}, stderr=sp.DEVNULL)
     try:
-        got = measure(base)
+        got, right = measure(base)
     finally:
         wm.send_signal(signal.SIGTERM)
         x.send_signal(signal.SIGTERM)
-    total = 0
-    for key, (name, unit, full, none, points) in GOALS.items():
-        part = min(1, max(0, (none - got[key]) / (none - full)))
-        total += part * points
-        print(f"{name:42} {got[key]:7.1f} {unit:2}  goal {full:g}  {part * points:5.1f} of {points}")
-    print(f"{'Score':42} {total:.0f} of 100")
+    totals = {}
+    for kind, all_of_it in MARKS.items():
+        print(f"\n{kind}")
+        marks = []
+        for key, (name, unit, best, good) in all_of_it.items():
+            marks.append(mark(got[key], best, good))
+            print(f"  {name:52} {got[key]:7.1f} {unit:3} {marks[-1]:4.0f}")
+        totals[kind] = sum(marks) / len(marks)
+    print("\nTrust")
+    for name, good in right.items():
+        print(f"  {name:52} {'yes' if good else 'NO':>7}")
+    totals["Trust"] = 100 * sum(right.values()) / len(right)
+    print("\n" + "   ".join(f"{kind} {n:.0f}" for kind, n in totals.items()))
+    print(f"Score {min(totals.values()):.0f} of 100, for {min(totals, key=totals.get)}")
 
 
 main()
