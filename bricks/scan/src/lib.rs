@@ -5,8 +5,8 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Local, NaiveDateTime};
 use exif::{In, Tag, Value};
+use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 
 /// The kinds of file Yaad can show.
 pub const EXTENSIONS: [&str; 8] = ["jpg", "jpeg", "png", "webp", "gif", "tif", "tiff", "bmp"];
@@ -83,37 +83,27 @@ fn read_it(path: &Path) -> Result<Found, String> {
     if width == 0 || height == 0 {
         return Err("the picture is empty".into());
     }
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    // No EXIF is normal (screenshots, downloads), and so is EXIF with
-    // mistakes in it, which editors leave behind: what can be read counts.
-    let exif = exif::Reader::new()
-        .continue_on_error(true)
-        .read_from_container(&mut BufReader::new(file))
-        .or_else(|e| e.distill_partial_result(|_| {}))
-        .ok();
+    let exif = inside(path);
     let exif = exif.as_ref();
 
     let orientation = exif.and_then(|x| uint(x, Tag::Orientation)).unwrap_or(1);
     if (5..=8).contains(&orientation) {
         std::mem::swap(&mut width, &mut height);
     }
-    let inside = exif.and_then(|x| {
+    let clock = exif.and_then(|x| {
         [Tag::DateTimeOriginal, Tag::DateTimeDigitized]
             .into_iter()
             .find_map(|t| date(&text(x, t)?))
     });
-    let dated = inside.is_some();
-    let taken = inside.unwrap_or_else(|| {
-        DateTime::from_timestamp(modified, 0)
-            .unwrap_or_default()
-            .with_timezone(&Local)
-            .naive_local()
+    let dated = clock.is_some();
+    let taken = clock.unwrap_or_else(|| {
+        Timestamp::from_second(modified).unwrap_or_default().to_zoned_datetime(TimeZone::system()).datetime()
     });
     Ok(Found {
         path: path.to_owned(),
         size,
         modified,
-        taken: taken.format("%Y-%m-%d %H:%M:%S").to_string(),
+        taken: taken.strftime("%Y-%m-%d %H:%M:%S").to_string(),
         dated,
         width,
         height,
@@ -123,9 +113,45 @@ fn read_it(path: &Path) -> Result<Found, String> {
     })
 }
 
-fn date(s: &str) -> Option<NaiveDateTime> {
+/// No EXIF is normal (screenshots, downloads), and so is EXIF with mistakes
+/// in it, which editors leave behind: what can be read counts.
+fn inside(path: &Path) -> Option<exif::Exif> {
+    exif::Reader::new()
+        .continue_on_error(true)
+        .read_from_container(&mut BufReader::new(File::open(path).ok()?))
+        .or_else(|e| e.distill_partial_result(|_| {}))
+        .ok()
+}
+
+/// The very small copy that most cameras put in a photo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preview {
+    pub jpeg: Vec<u8>,
+    /// How it has to be turned: EXIF's number, 1 to 8.
+    pub turn: u8,
+    /// Width divided by height of the whole photo, once upright.
+    pub shape: f64,
+}
+
+/// Found without decoding the photo.
+pub fn preview(path: &Path) -> Option<Preview> {
+    std::panic::catch_unwind(|| {
+        let x = inside(path)?;
+        let number = |tag| Some(x.get_field(tag, In::THUMBNAIL)?.value.get_uint(0)? as usize);
+        let from = number(Tag::JPEGInterchangeFormat)?;
+        let jpeg = x.buf().get(from..from.checked_add(number(Tag::JPEGInterchangeFormatLength)?)?)?;
+        let turn = uint(&x, Tag::Orientation).and_then(|t| t.try_into().ok()).unwrap_or(1);
+        let all = imagesize::size(path).ok()?;
+        let shape = all.width as f64 / all.height.max(1) as f64;
+        let shape = if turn >= 5 { 1.0 / shape } else { shape };
+        jpeg.starts_with(&[0xff, 0xd8]).then(|| Preview { jpeg: jpeg.to_vec(), turn, shape })
+    })
+    .ok()?
+}
+
+fn date(s: &str) -> Option<DateTime> {
     // Cameras whose clock was never set write zeros or blanks.
-    NaiveDateTime::parse_from_str(s.trim(), "%Y:%m:%d %H:%M:%S").ok()
+    DateTime::strptime("%Y:%m:%d %H:%M:%S", s.trim()).ok()
 }
 
 fn uint(x: &exif::Exif, tag: Tag) -> Option<u32> {
@@ -200,6 +226,8 @@ fn exposure(x: &exif::Exif) -> String {
 
 #[cfg(test)]
 mod tests {
+    use exif::{Field, experimental::Writer};
+
     use super::*;
 
     /// The smallest PNG header that says how big the picture is.
@@ -247,7 +275,7 @@ mod tests {
 
     /// A JPEG of 30 × 20 with a turned camera's EXIF, and no picture.
     fn jpeg(damage: bool) -> Vec<u8> {
-        use exif::{Field, Rational, experimental::Writer};
+        use exif::Rational;
         let ascii = |s: &str| Value::Ascii(vec![s.as_bytes().to_vec()]);
         let r = |v: &[(u32, u32)]| {
             Value::Rational(v.iter().map(|&(num, denom)| Rational { num, denom }).collect())
@@ -280,6 +308,10 @@ mod tests {
             let next = first + 2 + 12 * count;
             tiff[next..next + 4].copy_from_slice(&[0, 1, 0, 0]);
         }
+        wrap(tiff)
+    }
+
+    fn wrap(tiff: Vec<u8>) -> Vec<u8> {
         let mut b = vec![0xff, 0xd8, 0xff, 0xe1];
         b.extend((tiff.len() as u16 + 8).to_be_bytes());
         b.extend(b"Exif\0\0");
@@ -302,6 +334,24 @@ mod tests {
             let (lat, lon) = f.place.unwrap();
             assert!((lat - 45.5).abs() < 1e-9 && (lon + 75.7).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn finds_the_small_copy_in_a_photo() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.jpg");
+        std::fs::write(&p, jpeg(false)).unwrap();
+        assert!(preview(&p).is_none());
+        let mut w = Writer::new();
+        let turn = Field { tag: Tag::Orientation, ifd_num: In::PRIMARY, value: Value::Short(vec![6]) };
+        w.push_field(&turn);
+        let small = [0xff, 0xd8, 1, 2, 3, 0xff, 0xd9];
+        w.set_jpeg(&small, In::THUMBNAIL);
+        let mut tiff = std::io::Cursor::new(Vec::new());
+        w.write(&mut tiff, false).unwrap();
+        std::fs::write(&p, wrap(tiff.into_inner())).unwrap();
+        // The whole photo is 30 × 20.
+        assert_eq!(preview(&p), Some(Preview { jpeg: small.to_vec(), turn: 6, shape: 20.0 / 30.0 }));
     }
 
     #[test]

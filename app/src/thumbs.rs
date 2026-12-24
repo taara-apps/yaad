@@ -41,7 +41,14 @@ impl Slot {
     }
 }
 
-type Jobs = Arc<(Mutex<Vec<Copy>>, Condvar)>;
+/// Copies to make, and if a first look at them has been shown already.
+type Jobs = Arc<(Mutex<Vec<(Copy, bool)>>, Condvar)>;
+
+enum Made {
+    /// Small and soft, but better than a grey place.
+    First(gdk::MemoryTexture),
+    Done(Option<gdk::MemoryTexture>),
+}
 
 pub struct Thumbs {
     jobs: Jobs,
@@ -53,12 +60,12 @@ pub struct Thumbs {
 impl Thumbs {
     pub fn new(cache: PathBuf) -> Rc<Thumbs> {
         let jobs: Jobs = Arc::default();
-        let (send, done) = async_channel::unbounded::<(Copy, Option<gdk::MemoryTexture>)>();
+        let (send, done) = async_channel::unbounded::<(Copy, Made)>();
         let hands = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 6));
         for _ in 0..hands {
             let (jobs, send, cache) = (jobs.clone(), send.clone(), cache.clone());
             std::thread::spawn(move || loop {
-                let copy = {
+                let (copy, seen) = {
                     let mut queue = jobs.0.lock().expect("thumbnail queue");
                     loop {
                         // The last wish first: that's what is on screen now.
@@ -68,8 +75,17 @@ impl Thumbs {
                         }
                     }
                 };
-                let texture = texture(&cache, &copy).ok();
-                if send.send_blocking((copy, texture)).is_err() {
+                let first = if seen { None } else { first(&cache, &copy) };
+                let made = match first {
+                    Some(t) => {
+                        // The real one is made when every place has something.
+                        jobs.0.lock().expect("thumbnail queue").insert(0, (copy.clone(), true));
+                        jobs.1.notify_one();
+                        Made::First(t)
+                    }
+                    None => Made::Done(texture(&cache, &copy).ok()),
+                };
+                if send.send_blocking((copy, made)).is_err() {
                     return;
                 }
             });
@@ -82,9 +98,12 @@ impl Thumbs {
         });
         let weak = Rc::downgrade(&me);
         glib::spawn_future_local(async move {
-            while let Ok((copy, texture)) = done.recv().await {
+            while let Ok((copy, made)) = done.recv().await {
                 let Some(me) = weak.upgrade() else { return };
-                me.arrived(copy, texture);
+                match made {
+                    Made::First(t) => me.first(&copy, &t),
+                    Made::Done(t) => me.arrived(copy, t),
+                }
             }
         });
         me
@@ -111,16 +130,20 @@ impl Thumbs {
         let texture = self.at_hand(&copy);
         slot.missing.set(texture.is_none());
         slot.picture.set_paintable(texture.clone().or_else(|| self.at_hand(&(key.clone(), (0, 0)))).as_ref());
-        if texture.is_some() {
-            return;
+        if texture.is_none() {
+            self.ask(slot, copy, now);
         }
+    }
+
+    fn ask(&self, slot: &Slot, copy: Copy, now: u64) {
         let mut waiting = self.waiting.borrow_mut();
         waiting.entry(copy.clone()).or_default().push((slot.clone(), now));
         let mut queue = self.jobs.0.lock().expect("thumbnail queue");
-        queue.retain(|c| *c != copy);
-        queue.push(copy);
+        let seen = queue.iter().any(|(c, seen)| *c == copy && *seen);
+        queue.retain(|(c, _)| *c != copy);
+        queue.push((copy, seen));
         if queue.len() > QUEUE {
-            let old = queue.remove(0);
+            let (old, _) = queue.remove(0);
             waiting.remove(&old);
         }
         self.jobs.1.notify_one();
@@ -135,7 +158,9 @@ impl Thumbs {
     /// The slot is in sight: if it still waits, it goes before all others.
     pub fn hurry(&self, slot: &Slot, key: &Key, size: Size) {
         if slot.missing.get() {
-            self.show(slot, key, size);
+            let now = self.tick();
+            slot.want.set(now);
+            self.ask(slot, (key.clone(), size), now);
         }
     }
 
@@ -149,6 +174,14 @@ impl Thumbs {
     pub fn forget(&self) {
         self.ready.borrow_mut().clear();
         crate::gentle::give_back();
+    }
+
+    fn first(&self, copy: &Copy, texture: &gdk::MemoryTexture) {
+        for (slot, asked) in self.waiting.borrow().get(copy).into_iter().flatten() {
+            if slot.want.get() == *asked && slot.picture.paintable().is_none() {
+                slot.picture.set_paintable(Some(texture));
+            }
+        }
     }
 
     fn arrived(&self, copy: Copy, texture: Option<gdk::MemoryTexture>) {
@@ -185,12 +218,26 @@ impl Thumbs {
     }
 }
 
+/// The camera's own small copy, if there is nothing better in the cache.
+fn first(cache: &Path, (key, size): &Copy) -> Option<gdk::MemoryTexture> {
+    let path = Path::new(&key.0);
+    if yaad_thumb::place(cache, path, key.1, side(size)).exists() {
+        return None;
+    }
+    let small = yaad_scan::preview(path)?;
+    yaad_thumb::upright(&small.jpeg, small.turn, small.shape).map(to_texture)
+}
+
+/// How large the copy in the cache is. A little small does no harm.
+fn side((w, h): &Size) -> u32 {
+    if *w.max(h) > SIZE * 5 / 4 { LARGE } else { SIZE }
+}
+
 /// Made for its place: no more memory than it fills on the screen, and
 /// nothing left to do for the drawing but to copy it.
-fn texture(cache: &Path, (key, (w, h)): &Copy) -> Result<gdk::MemoryTexture, String> {
-    // A little larger than the copy does no harm.
-    let side = if *w.max(h) > SIZE * 5 / 4 { LARGE } else { SIZE };
-    let small = yaad_thumb::cached(cache, key.0.as_ref(), key.1, side)?;
+fn texture(cache: &Path, (key, size): &Copy) -> Result<gdk::MemoryTexture, String> {
+    let (w, h) = size;
+    let small = yaad_thumb::cached(cache, key.0.as_ref(), key.1, side(size))?;
     let whole = (*w, *h) == (0, 0);
     Ok(to_texture(if whole { yaad_thumb::make(&small, SIZE)? } else { yaad_thumb::exact(&small, *w, *h)? }))
 }

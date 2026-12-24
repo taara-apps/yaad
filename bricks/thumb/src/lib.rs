@@ -35,6 +35,21 @@ fn make_it(path: &Path, size: u32) -> Result<RgbImage, String> {
     Ok(img.into_rgb8())
 }
 
+/// The small copy a camera put in a photo, turned upright (by EXIF's number).
+/// None if it isn't of this shape: some cameras add black bars, and some
+/// programs forget to change it when they cut a photo.
+pub fn upright(jpeg: &[u8], turn: u8, shape: f64) -> Option<RgbImage> {
+    careful(|| {
+        let mut img = image::load_from_memory(jpeg).map_err(|e| e.to_string())?;
+        img.apply_orientation(Orientation::from_exif(turn).unwrap_or(Orientation::NoTransforms));
+        let (w, h) = (f64::from(img.width()), f64::from(img.height()));
+        // One pixel more or less is no other shape.
+        let same = (w - h * shape).abs() <= 1.5 + w * 0.01 && w.min(h) >= 64.0;
+        if same { Ok(img.into_rgb8()) } else { Err("another shape".into()) }
+    })
+    .ok()
+}
+
 /// A large JPEG, read at a half, a quarter or an eighth of its size: the
 /// format allows that, and it takes far less memory. None if it doesn't pay,
 /// or if the usual way has to do it.
@@ -42,9 +57,9 @@ fn read_small(path: &Path, size: u32) -> Option<RgbImage> {
     let mut d = jpeg_decoder::Decoder::new(BufReader::new(File::open(path).ok()?));
     d.read_info().ok()?;
     let full = d.info()?;
-    // The size asked for is the least that comes back: twice, so that the
-    // last step still has something to average.
-    let least = |side: u16| (u32::from(side) * size * 2).div_ceil(u32::from(full.width.max(full.height)));
+    // The size asked for is the least that comes back: half as much
+    // again, so that the last step still has something to average.
+    let least = |side: u16| (u32::from(side) * size * 3 / 2).div_ceil(u32::from(full.width.max(full.height)));
     let (w, h) = d.scale(least(full.width).try_into().ok()?, least(full.height).try_into().ok()?).ok()?;
     if u64::from(w) * u64::from(h) > MOST || w >= full.width || full.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
         return None;
@@ -210,6 +225,17 @@ pub fn save(img: &RgbImage, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_copy_has_to_fit() {
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        RgbImage::from_pixel(160, 120, Rgb([200, 10, 10])).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+        let jpeg = jpeg.into_inner();
+        assert_eq!(upright(&jpeg, 1, 4.0 / 3.0).unwrap().dimensions(), (160, 120));
+        assert_eq!(upright(&jpeg, 6, 3.0 / 4.0).unwrap().dimensions(), (120, 160));
+        assert!(upright(&jpeg, 1, 3.0 / 2.0).is_none());
+        assert!(upright(b"no", 1, 1.0).is_none());
+    }
 
     #[test]
     fn a_photo_that_trips_the_decoder_is_an_error() {

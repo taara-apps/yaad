@@ -323,8 +323,12 @@ fn look(lib: &mut Library, tell: &async_channel::Sender<Event>) -> Result<(), St
             s.spawn(move || {
                 while let Some(p) = new.get(next.fetch_add(1, Ordering::Relaxed)) {
                     gentle::wait();
+                    let path = Path::new(&p.file.path);
+                    // The camera's own small copy is enough for this, and saves
+                    // the work of decoding millions of pixels.
+                    let small = yaad_scan::preview(path).and_then(|s| yaad_thumb::upright(&s.jpeg, s.turn, s.shape));
                     // A file that can't be decoded is tried again next time.
-                    let Ok(img) = yaad_thumb::make(Path::new(&p.file.path), 512) else { continue };
+                    let Some(img) = small.or_else(|| yaad_thumb::make(path, side * 2).ok()) else { continue };
                     let look = yaad_tidy::look(&yaad_thumb::sample(&img, side, side));
                     if look.is_some_and(|l| send.send((p.id, l)).is_err()) {
                         return;
