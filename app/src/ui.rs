@@ -484,7 +484,9 @@ impl Ui {
         let me = ui.clone();
         glib::spawn_future_local(async move {
             while let Ok(said) = answers.recv().await {
-                if me.sense.heard(said) {
+                if let crate::sense::Said::Like(photo, found) = said {
+                    me.viewer.alike(photo, found);
+                } else if me.sense.heard(said) {
                     me.later();
                 }
             }
@@ -1120,6 +1122,10 @@ impl Ui {
             }
         });
         act("select", &["<Ctrl>s"], |ui| {
+            // There it means what it means everywhere: save.
+            if ui.viewer.root.is_visible() {
+                return ui.viewer.save();
+            }
             let on = ui.picked.borrow().is_none();
             if on && !ui.can_select() {
                 ui.go(Page::Photos);

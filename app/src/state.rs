@@ -505,6 +505,15 @@ impl State {
         self.heaps.borrow_mut().get_or_insert_with(|| self.find_heaps().into()).clone()
     }
 
+    /// Of the shots that look nearly the same: which one this is, the best
+    /// first, and how many there are. None when there is nothing to compare.
+    pub fn takes(&self, id: i64) -> Option<(usize, usize)> {
+        let group = self.alike.iter().find(|g| g.contains(&id))?;
+        let here: Vec<_> = group.iter().filter_map(|i| self.get(*i)).filter(|i| i.photo.trashed.is_none()).collect();
+        let done = here.iter().skip(1).all(|i| i.photo.kept);
+        here.iter().position(|i| i.id() == id).filter(|_| here.len() > 1 && !done).map(|at| (at, here.len()))
+    }
+
     fn find_heaps(&self) -> Vec<Heap> {
         /// Blurrier than this is out of focus for everybody.
         const BLURRY: f64 = 0.42;

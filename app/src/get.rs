@@ -1,5 +1,6 @@
 //! Networks that Yaad knows but doesn't have: people download them with a
-//! button. Two jobs need them: people, and search.
+//! button. Three jobs need them: people, search, and taking things out of a
+//! photo.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -33,7 +34,7 @@ pub struct Set {
 
 /// Every set for a job, the one for most computers first.
 pub fn sets(job: &str) -> Vec<&'static Set> {
-    let all = crate::eyes::PAIRS.iter().map(|p| &p.set).chain(&crate::sense::SETS);
+    let all = crate::eyes::PAIRS.iter().map(|p| &p.set).chain(&crate::sense::SETS).chain([&crate::erase::SET]);
     all.filter(|s| s.job == job).collect()
 }
 
@@ -189,7 +190,12 @@ pub fn choose(ui: &Rc<Ui>, job: &'static str, set: Option<&'static Set>) {
         me.fetch.now.set(None);
         match done {
             Ok(Ok(())) => {
-                me.say(if job == crate::eyes::JOB { "Yaad is looking for people now" } else { "Yaad is looking at your photos now" }, nothing);
+                let news = match job {
+                    crate::eyes::JOB => "Yaad is looking for people now",
+                    crate::erase::JOB => "Yaad can remove objects now",
+                    _ => "Yaad is looking at your photos now",
+                };
+                me.say(news, nothing);
                 choose(&me, job, Some(set));
             }
             Ok(Err(yaad_fetch::Failed::Stopped)) => {}

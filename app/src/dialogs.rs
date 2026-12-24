@@ -284,6 +284,7 @@ pub fn shortcuts(ui: &Rc<Ui>) {
         ("Select All", "Ctrl A"),
         ("Previous or Next Photo", "← →"),
         ("Favourite", "F"),
+        ("Edit", "E"),
         ("Details", "I"),
         ("Move to Trash", "Delete"),
         ("New Album", "Ctrl N"),
@@ -373,6 +374,7 @@ const NEWS: &str = "<p>The first version. It has:</p>\
     <li>Clean Up, for copies, similar shots, blurry photos and old screenshots</li>\
     <li>People: the faces in your photos in groups, once you download what finds them</li>\
     <li>Search in your own words, such as “dog in the snow”, with a download too</li>\
+    <li>An editor for copies of photos and videos: colours, crop, marks, and a way to remove objects</li>\
     <li>Models that you add yourself, for tags, captions and text</li>\
     </ul>";
 
@@ -971,6 +973,7 @@ const JOBS: [(&str, &str, &str, Does); 3] = [
 /// The pages of the networks that Yaad can download.
 const PEOPLE: usize = JOBS.len();
 const SEARCH: usize = JOBS.len() + 1;
+const OBJECTS: usize = JOBS.len() + 2;
 
 /// Every model that can be chosen.
 pub fn models(s: &Settings) -> Vec<Pack> {
@@ -994,6 +997,17 @@ fn fill_models(ui: &Rc<Ui>, page: &gtk::Box, job: Option<usize>, go: &Go) {
             page.append(&to_all(again.clone()));
             crate::sense::fill(ui, page, move || again(Some(SEARCH)));
         }
+        Some(OBJECTS) => {
+            page.append(&to_all(again.clone()));
+            crate::get::choices(ui, page, "Objects", crate::erase::JOB, "The editor can’t remove objects or copy a subject.", {
+                let again = again.clone();
+                move || again(Some(OBJECTS))
+            });
+            if !yaad_models::has_runtime() {
+                page.append(&words("This needs ONNX Runtime, which isn’t on this computer.", "danger-text"));
+            }
+            crate::get::on_disk(ui, page, crate::erase::JOB, "Removes the download. Your edited copies stay.", move || again(Some(OBJECTS)));
+        }
         Some(job) => one_job(ui, page, &all, job, again),
     }
 }
@@ -1003,6 +1017,7 @@ fn every_job(ui: &Rc<Ui>, page: &gtk::Box, all: &[Pack], again: impl Fn(Option<u
     let sets = [
         ("Search", crate::sense::JOB, "Understands the words that you type", SEARCH),
         ("People", crate::eyes::JOB, "Finds faces and puts them in groups", PEOPLE),
+        ("Objects", crate::erase::JOB, "Finds what the editor can remove", OBJECTS),
     ];
     for (name, job, about, to) in sets {
         let change = gtk::Button::builder().label("Change…").build();

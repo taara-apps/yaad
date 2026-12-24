@@ -257,7 +257,7 @@ fn texture(cache: &Path, (key, size): &Copy) -> Result<gdk::MemoryTexture, Strin
     Ok(to_texture(if whole { yaad_thumb::make(&small, SIZE)? } else { yaad_thumb::exact(&small, *w, *h)? }))
 }
 
-fn to_texture(img: yaad_thumb::Pixels) -> gdk::MemoryTexture {
+pub fn to_texture(img: yaad_thumb::Pixels) -> gdk::MemoryTexture {
     let (w, h) = img.dimensions();
     let bytes = glib::Bytes::from_owned(img.into_raw());
     gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8, &bytes, w as usize * 3)

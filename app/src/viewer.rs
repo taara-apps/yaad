@@ -6,6 +6,7 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::glib;
 
+use crate::editor::Editor;
 use crate::grid::words;
 use crate::player::Player;
 use crate::state::{Item, Page};
@@ -48,6 +49,14 @@ pub struct Viewer {
     restore: gtk::Button,
     /// It shows photos that are in Trash.
     bin: Cell<bool>,
+    pencil: gtk::Button,
+    editor: Rc<Editor>,
+    /// To the shots that look nearly the same.
+    takes: gtk::Button,
+    /// Photos that look like the one with this number.
+    like: RefCell<(i64, Vec<i64>)>,
+    /// The ways to other photos.
+    ways: [gtk::Button; 2],
     /// The long side of what is shown, in pixels.
     fine: Cell<u32>,
     /// The last few photos, and one that may be next, ready to show.
@@ -79,6 +88,7 @@ impl Viewer {
         names.append(&title);
         names.append(&sub);
         let heart = icon("yaad-heart-symbolic", "Favourite (F)");
+        let pencil = icon("yaad-edit-symbolic", "Edit (E)");
         let delete = icon("yaad-trash-symbolic", "Delete");
         let info = icon("yaad-info-symbolic", "Details (I)");
         info.add_css_class("on");
@@ -86,7 +96,7 @@ impl Viewer {
         bar.append(&close);
         bar.append(&names);
         let restore = gtk::Button::builder().label("Restore").valign(gtk::Align::Center).css_classes(["flat", "restore"]).build();
-        for b in [&restore, &heart, &delete, &info] {
+        for b in [&restore, &heart, &pencil, &delete, &info] {
             bar.append(b);
         }
 
@@ -133,10 +143,15 @@ impl Viewer {
             .build();
         crate::dialogs::named(&kinds, "Photo version");
         photo.add_overlay(&kinds);
+        let takes = gtk::Button::builder().halign(gtk::Align::Center).valign(gtk::Align::End).margin_bottom(12).css_classes(["takes"]).visible(false).build();
+        photo.add_overlay(&takes);
         let player = Player::new(&slot.picture);
         photo.add_overlay(&player.bar);
         let busy = gtk::Spinner::builder().halign(gtk::Align::Center).valign(gtk::Align::Center).css_classes(["busy"]).can_target(false).visible(false).build();
+        let editor = Editor::new(&slot.picture, &busy);
+        photo.add_overlay(&editor.over);
         photo.add_overlay(&busy);
+        bar.append(&editor.acts);
         let film = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).css_classes(["film"]).build();
         let film_scroll = gtk::ScrolledWindow::builder()
             .vscrollbar_policy(gtk::PolicyType::Never)
@@ -159,6 +174,7 @@ impl Viewer {
         let side = gtk::Box::builder().vexpand(true).build();
         side.append(&main);
         side.append(&panel_scroll);
+        side.append(&editor.side);
         let root = gtk::Box::builder().visible(false).focusable(true).css_classes(["viewer"]).build();
         crate::dialogs::named(&root, "Photo");
         root.append(&side);
@@ -167,6 +183,11 @@ impl Viewer {
             root, side, title, sub, slot, sight, percent, zooms, player,
             zoom: Cell::new(1.0), kinds, kind: Cell::default(), busy, film, film_scroll, panel, panel_scroll, heart, info, delete, restore,
             bin: Cell::default(),
+            pencil,
+            editor,
+            takes,
+            like: RefCell::default(),
+            ways: [back, next],
             ready: RefCell::default(),
             coming: RefCell::default(),
             way: Cell::new(0),
@@ -189,8 +210,21 @@ impl Viewer {
         on(&close, |v| v.leave());
         on(&out, |v| v.zoom_by(-0.5));
         on(&closer, |v| v.zoom_by(0.5));
-        on(&back, |v| v.step(-1));
-        on(&next, |v| v.step(1));
+        on(&me.ways[0], |v| v.step(-1));
+        on(&me.ways[1], |v| v.step(1));
+        on(&me.pencil, |v| v.edit());
+        on(&me.takes, |v| {
+            if let Some(ui) = v.ui() {
+                v.close();
+                ui.go(Page::CleanUp);
+            }
+        });
+        let weak = Rc::downgrade(&me);
+        me.editor.when_over(move || {
+            if let Some(v) = weak.upgrade() {
+                v.edited();
+            }
+        });
         on(&me.heart, |v| v.favourite());
         on(&me.delete, |v| v.delete());
         on(&me.restore, |v| v.restore());
@@ -237,12 +271,33 @@ impl Viewer {
             }
         });
         me.sight.add_controller(drag);
+        let pinch = gtk::GestureZoom::new();
+        let begin = Rc::new(Cell::new(1.0));
+        let (weak, at) = (Rc::downgrade(&me), begin.clone());
+        pinch.connect_begin(move |_, _| at.set(weak.upgrade().map_or(1.0, |v| v.zoom.get())));
+        let weak = Rc::downgrade(&me);
+        pinch.connect_scale_changed(move |g, by| {
+            if let Some(v) = weak.upgrade() {
+                v.zoom_at(begin.get() * by, g.bounding_box_center());
+            }
+        });
+        me.sight.add_controller(pinch);
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(&me);
         keys.connect_key_pressed(move |_, key, _, state| {
             use gtk::gdk::{Key, ModifierType};
             let Some(v) = weak.upgrade() else { return glib::Propagation::Proceed };
+            if v.editor.is_on() {
+                let ctrl = state.contains(ModifierType::CONTROL_MASK);
+                match key {
+                    Key::Escape => v.editor.leave(),
+                    Key::z if ctrl => v.editor.undo(),
+                    Key::s if ctrl => v.editor.save(),
+                    _ => return glib::Propagation::Proceed,
+                }
+                return glib::Propagation::Stop;
+            }
             if state.intersects(ModifierType::CONTROL_MASK | ModifierType::ALT_MASK) {
                 return glib::Propagation::Proceed;
             }
@@ -257,6 +312,7 @@ impl Viewer {
                 Key::Right => v.step(1),
                 Key::f | Key::F => v.favourite(),
                 Key::i | Key::I => v.details(),
+                Key::e | Key::E => v.edit(),
                 Key::Delete => v.delete(),
                 _ => return glib::Propagation::Proceed,
             }
@@ -268,6 +324,7 @@ impl Viewer {
 
     pub fn attach(&self, ui: &Rc<Ui>) {
         self.ui.replace(Rc::downgrade(ui));
+        self.editor.attach(ui);
     }
 
     fn ui(&self) -> Option<Rc<Ui>> {
@@ -276,6 +333,9 @@ impl Viewer {
 
     pub fn set_phone(&self, phone: bool) {
         self.phone.set(phone);
+        self.editor.set_phone(phone);
+        self.zooms.set_opacity(if phone { 0.0 } else { 1.0 });
+        self.zooms.set_can_target(!phone);
         // On a phone the details lie under the photo.
         self.side.set_orientation(if phone { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal });
         self.panel_scroll.set_width_request(if phone { -1 } else { 320 });
@@ -315,7 +375,7 @@ impl Viewer {
 
     /// Zoom, and keep this point of the window where it is.
     fn zoom_at(&self, to: f64, point: Option<(f64, f64)>) {
-        let to = if self.player.has_film() { 1.0 } else { to };
+        let to = if self.player.has_film() || self.editor.is_on() { 1.0 } else { to };
         let (w, h) = (f64::from(self.sight.width()), f64::from(self.sight.height()));
         let point = point.unwrap_or((w / 2.0, h / 2.0));
         // 100% is one pixel of the photo on one pixel of the screen.
@@ -345,13 +405,75 @@ impl Viewer {
         self.restore.set_visible(bin);
         self.heart.set_visible(!bin);
         self.delete.set_visible(!bin);
+        self.pencil.set_visible(!bin);
         self.root.set_visible(true);
         self.show(id);
         self.root.grab_focus();
     }
 
+    fn edit(self: &Rc<Self>) {
+        let (Some(ui), Some(id), false) = (self.ui(), self.now.get(), self.bin.get() || self.editor.is_on()) else { return };
+        let Some(item) = ui.state.borrow().get(id).map(|i| self.version(i)) else { return };
+        let develop = self.kind.get() > 0 && item.is_raw();
+        self.editing(true);
+        self.editor.open(item, develop);
+    }
+
+    /// Ctrl+S.
+    pub fn save(&self) {
+        if self.editor.is_on() {
+            self.editor.save();
+        }
+    }
+
+    /// Somebody wants discarded changes back. Is the photo still here?
+    pub fn edit_again(&self, item: &Rc<Item>) -> bool {
+        let same = !self.editor.is_on() && self.now.get().and_then(|id| Some(self.version(self.ui()?.state.borrow().get(id)?))).is_some_and(|i| i.key == item.key);
+        if same {
+            self.editing(true);
+        }
+        same
+    }
+
+    /// Everything else makes room for the editor, and comes back.
+    fn editing(&self, on: bool) {
+        if on {
+            self.zoom_to(1.0);
+            self.player.close();
+            self.kinds.set_visible(false);
+            self.takes.set_visible(false);
+        }
+        self.panel_scroll.set_visible(!on && self.info.has_css_class("on"));
+        for b in [&self.heart, &self.pencil, &self.delete] {
+            b.set_visible(!on && !self.bin.get());
+        }
+        self.info.set_visible(!on);
+        self.zooms.set_visible(!on);
+        self.ways.iter().for_each(|b| b.set_visible(!on));
+        // Its room stays, so that the photo doesn't jump.
+        self.film.set_visible(!on);
+    }
+
+    /// The editor closed: show the photo as it is.
+    fn edited(self: &Rc<Self>) {
+        self.editing(false);
+        let item = self.now.get().and_then(|id| self.ui()?.state.borrow().get(id).cloned());
+        let Some(item) = item else { return };
+        if let Some(long) = item.photo.file.length {
+            self.player.open(&item.key.0, long);
+        }
+        self.zooms.set_visible(!item.is_video());
+        self.tabs(&item);
+        self.tell_takes(&item);
+        self.still();
+        self.root.grab_focus();
+    }
+
     /// Close, and go on in the grid where the photo is.
-    fn leave(&self) {
+    fn leave(self: &Rc<Self>) {
+        if self.editor.is_on() {
+            return self.editor.leave();
+        }
         let last = self.now.get();
         self.close();
         if let (Some(ui), Some(id)) = (self.ui(), last) {
@@ -366,6 +488,7 @@ impl Viewer {
 
     pub fn close(&self) {
         self.now.set(None);
+        self.editor.end();
         self.way.set(0);
         self.ready.borrow_mut().clear();
         self.wait(false);
@@ -421,6 +544,7 @@ impl Viewer {
         self.panel_scroll.set_visible(on);
         if on {
             self.info.add_css_class("on");
+            self.now.get().iter().for_each(|id| self.look_around(*id));
         } else {
             self.info.remove_css_class("on");
         }
@@ -449,7 +573,9 @@ impl Viewer {
     fn show(self: &Rc<Self>, id: i64) {
         let Some(ui) = self.ui() else { return };
         let Some(item) = ui.state.borrow().get(id).cloned() else { return };
-        self.now.set(Some(id));
+        if self.now.replace(Some(id)) != Some(id) {
+            self.editor.end();
+        }
         if item.is_screenshot() {
             let now = glib::DateTime::now_utc().map_or(0, |t| t.to_unix());
             // Only Clean Up wants to know: it's no harm when this isn't saved.
@@ -470,6 +596,44 @@ impl Viewer {
         self.tell(&ui, &item);
         self.tabs(&item);
         self.strip(&ui, id);
+        self.look_around(id);
+    }
+
+    /// Ask what looks like this photo, if somebody stays with it.
+    fn look_around(self: &Rc<Self>, id: i64) {
+        let me = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+            let Some(me) = me.upgrade() else { return };
+            if me.now.get() == Some(id) && me.panel_scroll.is_visible() && me.like.borrow().0 != id && !me.bin.get()
+                && let Some(ui) = me.ui()
+            {
+                ui.sense.like(id);
+            }
+        });
+    }
+
+    /// The answer.
+    pub fn alike(self: &Rc<Self>, id: i64, photos: Vec<i64>) {
+        if self.now.get() != Some(id) {
+            return;
+        }
+        self.like.replace((id, photos));
+        let Some(ui) = self.ui() else { return };
+        let item = ui.state.borrow().get(id).cloned();
+        if let Some(item) = item {
+            self.tell(&ui, &item);
+        }
+    }
+
+    /// "Best of 3, compare"
+    fn tell_takes(&self, item: &Rc<Item>) {
+        let takes = self.ui().and_then(|ui| ui.state.borrow().takes(item.id())).filter(|_| !item.is_video() && !self.editor.is_on());
+        self.takes.set_visible(takes.is_some());
+        let Some((at, all)) = takes else { return };
+        let b = gtk::Box::builder().spacing(8).build();
+        b.append(&gtk::Image::from_icon_name("yaad-stack-symbolic"));
+        b.append(&gtk::Label::new(Some(&if at == 0 { format!("Best of {all}, compare") } else { format!("One of {all}, compare") })));
+        self.takes.set_child(Some(&b));
     }
 
     /// The file of this shot that is shown.
@@ -601,7 +765,7 @@ impl Viewer {
     }
 
     fn present(&self, f: &Fine, texture: Option<gtk::gdk::MemoryTexture>) {
-        if !self.wants(f) {
+        if self.editor.is_on() || !self.wants(f) {
             return;
         }
         self.wait(false);
@@ -686,6 +850,7 @@ impl Viewer {
         self.heart.set_icon_name(if loved { "yaad-heart-full-symbolic" } else { "yaad-heart-symbolic" });
         self.heart.set_tooltip_text(Some(if loved { "Remove From Favourites (F)" } else { "Favourite (F)" }));
 
+        self.tell_takes(item);
         clear(&self.panel);
         let section = |title: &str| {
             let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
@@ -734,6 +899,44 @@ impl Viewer {
             add.connect_clicked(move |_| crate::people::in_photo(&to, id));
             flow.add(&add);
             b.append(&flow);
+        }
+        let like = self.like.borrow().clone();
+        let like: Vec<_> = {
+            let state = ui.state.borrow();
+            let near = like.1.iter().filter(|_| like.0 == item.id()).filter_map(|i| state.get(*i).cloned());
+            // Shots of the same moment are behind their own button.
+            near.filter(|i| i.photo.trashed.is_none() && state.takes(i.id()).is_none_or(|t| t.0 == 0)).take(4).collect()
+        };
+        if !like.is_empty() {
+            let b = section("More Like This");
+            let row = gtk::Box::builder().spacing(4).homogeneous(true).css_classes(["like"]).build();
+            for i in &like {
+                let slot = Slot::new(gtk::ContentFit::Cover);
+                self.thumbs.show(&slot, &i.key, (0, 0));
+                let square = gtk::AspectFrame::builder().ratio(1.0).obey_child(false).build();
+                let o = gtk::Overlay::builder().child(&square).overflow(gtk::Overflow::Hidden).build();
+                square.set_size_request(-1, 66);
+                o.add_overlay(&slot.picture);
+                let to = gtk::Button::builder().child(&o).build();
+                crate::dialogs::named(&to, &i.says());
+                let (me, id) = (Rc::downgrade(self), i.id());
+                to.connect_clicked(move |_| {
+                    if let Some(me) = me.upgrade() {
+                        // On a page without it, go on in all photos.
+                        if !me.list.borrow().contains(&id) {
+                            let all = me.ui().map(|ui| ui.state.borrow().live().map(|i| i.id()).collect());
+                            me.list.replace(all.unwrap_or_default());
+                        }
+                        me.way.set(0);
+                        me.show(id);
+                        me.root.grab_focus();
+                    }
+                });
+                row.append(&to);
+            }
+            // Four places, even for one photo.
+            (like.len()..4).for_each(|_| row.append(&gtk::Box::default()));
+            b.append(&row);
         }
         // Albums it is in, and a way into more.
         let b = section(if self.bin.get() { "" } else { "Albums" });

@@ -1,12 +1,13 @@
 //! From a file to a picture, whatever kind of file it is.
 
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use yaad_edit::{Balance, Edit};
 use yaad_scan::{Found, film, raw};
 use yaad_thumb::Pixels;
 
@@ -14,6 +15,8 @@ use yaad_thumb::Pixels;
 const DEVELOP: &str = "--develop";
 /// And to take a picture out of a video.
 const FILM: &str = "--film";
+/// And to make a new video from a part of one.
+const CUT: &str = "--cut";
 /// Enough of the camera's own picture for a window.
 const WINDOW: u32 = 1600;
 
@@ -71,8 +74,17 @@ pub fn read(path: &Path) -> Result<Found, String> {
     })
 }
 
+/// The picture of a video at this second.
+pub fn still(path: &Path, size: u32, at: f64) -> Result<Pixels, String> {
+    film_at(path, &format!("{size}@{at}")).map(|f| f.2)
+}
+
 /// How large and how long a video is, and a picture out of it.
 fn of_film(path: &Path, size: u32) -> Result<((u32, u32), f64, Pixels), String> {
+    film_at(path, &size.to_string())
+}
+
+fn film_at(path: &Path, size: &str) -> Result<((u32, u32), f64, Pixels), String> {
     // Two at a time: each takes all of the processor that it can get.
     static TWO: [Mutex<()>; 2] = [Mutex::new(()), Mutex::new(())];
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -85,19 +97,19 @@ fn of_film(path: &Path, size: u32) -> Result<((u32, u32), f64, Pixels), String> 
 pub fn develop(path: &Path, size: u32) -> Result<Pixels, String> {
     static ONE: Mutex<()> = Mutex::new(());
     let _alone = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let (_, img) = other_yaad::<2>(DEVELOP, path, size).ok_or("this RAW file can't be developed")?;
+    let (_, img) = other_yaad::<2>(DEVELOP, path, &size.to_string()).ok_or("this RAW file can't be developed")?;
     Ok(yaad_thumb::fit(img, size))
 }
 
 /// Another Yaad does the work: a broken file can take it down, and its memory
 /// goes back at once. It answers with some numbers, of which the first two are
 /// the picture's width and height, and the picture.
-fn other_yaad<const N: usize>(what: &str, path: &Path, size: u32) -> Option<([u32; N], Pixels)> {
+fn other_yaad<const N: usize>(what: &str, path: &Path, size: &str) -> Option<([u32; N], Pixels)> {
     // Itself, even if an update has put another in its place.
     let mut child = Command::new("/proc/self/exe")
         .arg(what)
         .arg(path)
-        .arg(size.to_string())
+        .arg(size)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -121,6 +133,82 @@ fn other_yaad<const N: usize>(what: &str, path: &Path, size: u32) -> Option<([u3
     read
 }
 
+/// A new video from `part` of one, in seconds, in another Yaad: `tell` hears
+/// how much is done. `to` has no ending yet.
+pub fn cut(from: &Path, to: &Path, part: (f64, f64), taken: Option<i64>, edit: &Edit, stop: &AtomicBool, tell: impl Fn(f64)) -> Result<(), String> {
+    let mut child = Command::new("/proc/self/exe")
+        .args([CUT.as_ref(), from.as_os_str(), to.as_os_str()])
+        .args([part.0.to_string(), part.1.to_string(), taken.map_or("-".into(), |t| t.to_string()), edit.numbers()])
+        // It stops when this end closes, even if this Yaad crashes.
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut leash = child.stdin.take();
+    let said = BufReader::new(child.stdout.take().ok_or("no answer")?);
+    let (mut why, mut done, over) = (String::new(), false, AtomicBool::new(false));
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !over.load(Ordering::Relaxed) {
+                if stop.load(Ordering::Relaxed) {
+                    leash.take();
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        for line in said.lines().map_while(Result::ok) {
+            match line.split_once(' ') {
+                Some(("part", n)) => tell(n.parse().unwrap_or(0.0)),
+                Some(("no", e)) => why = e.to_owned(),
+                _ => done = line == "done",
+            }
+        }
+        over.store(true, Ordering::Relaxed);
+    });
+    let _ = child.wait();
+    if done {
+        return Ok(());
+    }
+    // One that crashed can't have cleaned up.
+    let _ = std::fs::remove_file(to.with_added_extension("part"));
+    Err(if why.is_empty() { "this video can't be read".into() } else { why })
+}
+
+fn cut_here(from: &Path, to: &Path, part: (f64, f64), taken: Option<i64>, edit: &Edit) -> bool {
+    // Nobody else on this computer has to wait for it.
+    crate::gentle::background();
+    let stop = AtomicBool::new(false);
+    let paint = |w: u32, h: u32, rgb: &[u8]| {
+        let Some(img) = Pixels::from_raw(w, h, rgb.to_vec()) else { return (0, 0, Vec::new()) };
+        let new = edit.apply(&img, Balance::default());
+        (new.width(), new.height(), new.into_raw())
+    };
+    let plan = yaad_film::Plan { from: part.0, to: part.1, paint: (!edit.is_nothing()).then_some(&paint), taken };
+    std::thread::scope(|s| {
+        let done = s.spawn(|| yaad_film::cut(from, to, &plan, &stop, |n| println!("part {n:.3}")));
+        let mut wait = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+        while !done.is_finished() {
+            // SAFETY: one descriptor, for as long as the call takes.
+            if unsafe { libc::poll(&raw mut wait, 1, 100) } > 0 {
+                stop.store(true, Ordering::Relaxed);
+                break;
+            }
+        }
+        match done.join() {
+            Ok(Ok(_)) => {
+                println!("done");
+                true
+            }
+            Ok(Err(e)) => {
+                println!("no {}", e.replace('\n', " "));
+                false
+            }
+            Err(_) => false,
+        }
+    })
+}
+
 fn answer(numbers: &[u32], rgb: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
@@ -132,6 +220,14 @@ fn answer(numbers: &[u32], rgb: &[u8]) -> Result<(), String> {
 /// worked.
 pub fn only_one() -> Option<bool> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [what, from, to, start, end, taken, edit] = &args[..]
+        && what == CUT
+    {
+        let text = |a: &std::ffi::OsString| a.to_str().map(str::to_owned);
+        let number = |a| text(a)?.parse::<f64>().ok();
+        let edit = Edit::from_numbers(&text(edit)?)?;
+        return Some(cut_here(Path::new(from), Path::new(to), (number(start)?, number(end)?), text(taken)?.parse().ok(), &edit));
+    }
     let [what, path, size] = &args[..] else { return None };
     if what != DEVELOP && what != FILM {
         return None;
@@ -143,13 +239,17 @@ pub fn only_one() -> Option<bool> {
     };
     // No reports about a program that was meant to stop.
     most(libc::RLIMIT_CORE, 0);
-    let (path, size) = (Path::new(path), size.to_str().and_then(|s| s.parse().ok())?);
+    let size = size.to_str()?;
+    let (size, at) = size.split_once('@').map_or((size, None), |(s, at)| (s, at.parse::<f64>().ok()));
+    let (path, size) = (Path::new(path), size.parse().ok()?);
     if what == FILM {
         // A driver may take much of the address space without using it.
         most(libc::RLIMIT_DATA, 4 << 30);
         // SAFETY: it ends this program if a decoder waits for ever.
         unsafe { libc::alarm(25) };
-        let done = yaad_film::look(path, size, Duration::from_secs(12)).and_then(|f| {
+        let wait = Duration::from_secs(12);
+        let seen = at.map_or_else(|| yaad_film::look(path, size, wait), |at| yaad_film::still(path, size, at, wait));
+        let done = seen.and_then(|f| {
             let (w, h, rgb) = f.picture;
             answer(&[w, h, f.width, f.height, (f.seconds * 1000.0) as u32], &rgb)
         });

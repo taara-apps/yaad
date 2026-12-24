@@ -2,6 +2,8 @@
 //! (bricks/) together; docs/bricks.md says which does what.
 
 mod dialogs;
+mod editor;
+mod erase;
 mod eyes;
 mod gentle;
 mod get;

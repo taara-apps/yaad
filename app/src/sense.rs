@@ -124,6 +124,8 @@ enum Order {
     Ready,
     /// `true`: an album needs it, now and the next time.
     Find(String, bool),
+    /// What looks like this photo?
+    Like(i64),
     /// There are other photos now.
     Photos,
 }
@@ -133,6 +135,8 @@ pub enum Said {
     Found(String, Option<Vec<(i64, f32)>>),
     /// Marks of the words that are no typing mistakes.
     Known(HashSet<u64>),
+    /// What looks like this photo, the most alike first.
+    Like(i64, Vec<i64>),
 }
 
 /// Asks the thread, and remembers what it said.
@@ -202,6 +206,13 @@ impl Sense {
         }
     }
 
+    /// Ask for photos that look like this one. The window hears of them.
+    pub fn like(&self, photo: i64) {
+        if self.on.get() {
+            let _ = self.ask.send(Order::Like(photo));
+        }
+    }
+
     /// The photos may be others now. What was found stays until there is
     /// something newer.
     pub fn photos(&self) {
@@ -247,6 +258,7 @@ impl Sense {
     /// Keeps what the thread said. True if the window should show it.
     pub fn heard(&self, said: Said) -> bool {
         match said {
+            Said::Like(..) => false,
             Said::Known(k) => self.known.replace(k).is_empty(),
             Said::Found(scene, photos) => {
                 let asked = self.waits.borrow_mut().remove(&scene);
@@ -306,6 +318,7 @@ impl Finder {
             };
             // Somebody types: only the last words count.
             let (mut searches, mut albums, mut ready) = (Vec::new(), Vec::new(), false);
+            let mut like = None;
             for o in std::iter::once(first).chain(orders.try_iter()) {
                 match o {
                     Order::Use(set, close) => {
@@ -315,6 +328,7 @@ impl Finder {
                         }
                         (self.set, self.close) = (set, close);
                     }
+                    Order::Like(photo) => like = Some(photo),
                     Order::Photos => self.photos = None,
                     Order::Ready => ready = true,
                     Order::Find(words, true) => albums.push(words),
@@ -329,6 +343,12 @@ impl Finder {
                     eprintln!("yaad: search: {e}");
                 }
                 said.push(Said::Found(words, found.ok()));
+            }
+            if let Some(photo) = like {
+                match self.like(photo) {
+                    Ok(found) => said.push(Said::Like(photo, found)),
+                    Err(e) => eprintln!("yaad: search: {e}"),
+                }
             }
             if ready && self.set.is_some() {
                 match self.reader() {
@@ -385,12 +405,20 @@ impl Finder {
     }
 
     fn find(&mut self, words: &str, album: bool) -> Result<Vec<(i64, f32)>, String> {
-        let set = self.set.ok_or("It is off.")?;
         let words = self.read(words, album)?;
+        self.all(words.len())?;
+        let Some((ids, all)) = &self.photos else { return Ok(Vec::new()) };
+        let scores = ids.iter().zip(all.chunks_exact(words.len().max(1))).map(|(id, p)| (*id, yaad_meaning::fits(&words, p)));
+        Ok(yaad_meaning::best(scores.collect(), self.close))
+    }
+
+    /// Have the numbers of all photos in memory.
+    fn all(&mut self, long: usize) -> Result<(), String> {
+        let set = self.set.ok_or("It is off.")?;
         if self.photos.is_none() {
             let (mut ids, mut all) = (Vec::new(), Vec::new());
             let each = |id, numbers: &[u8]| {
-                if numbers.len() == words.len() {
+                if numbers.len() == long {
                     ids.push(id);
                     all.extend_from_slice(numbers);
                 }
@@ -398,9 +426,20 @@ impl Finder {
             self.lib.meanings(set.id, each).map_err(|e| e.to_string())?;
             self.photos = Some((ids, all));
         }
+        Ok(())
+    }
+
+    fn like(&mut self, photo: i64) -> Result<Vec<i64>, String> {
+        let set = self.set.ok_or("It is off.")?;
+        let Some(own) = self.lib.meaning(photo, set.id).map_err(|e| e.to_string())? else { return Ok(Vec::new()) };
+        self.all(own.len())?;
         let Some((ids, all)) = &self.photos else { return Ok(Vec::new()) };
-        let scores = ids.iter().zip(all.chunks_exact(words.len().max(1))).map(|(id, p)| (*id, yaad_meaning::fits(&words, p)));
-        Ok(yaad_meaning::best(scores.collect(), self.close))
+        let own: Vec<f32> = own.iter().map(|n| f32::from(*n as i8)).collect();
+        let scores = ids.iter().zip(all.chunks_exact(own.len().max(1))).map(|(id, p)| (*id, yaad_meaning::fits(&own, p)));
+        let mut near: Vec<_> = scores.filter(|s| s.0 != photo && s.1 >= yaad_meaning::ALIKE).collect();
+        near.sort_by(|a, b| b.1.total_cmp(&a.1));
+        near.truncate(24);
+        Ok(near.into_iter().map(|s| s.0).collect())
     }
 }
 

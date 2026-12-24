@@ -21,6 +21,8 @@ notify = "9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 yaad-choose = { path = "../bricks/choose" }
+yaad-copy = { path = "../bricks/copy" }
+yaad-edit = { path = "../bricks/edit" }
 yaad-faces = { path = "../bricks/faces" }
 yaad-fetch = { path = "../bricks/fetch" }
 yaad-film = { path = "../bricks/film" }
@@ -29,6 +31,7 @@ yaad-meaning = { path = "../bricks/meaning" }
 yaad-memory = { path = "../bricks/memory" }
 yaad-models = { path = "../bricks/models" }
 yaad-layout = { path = "../bricks/layout" }
+yaad-objects = { path = "../bricks/objects" }
 yaad-place = { path = "../bricks/place" }
 yaad-query = { path = "../bricks/query" }
 yaad-raw = { path = "../bricks/raw" }
