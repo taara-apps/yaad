@@ -1608,6 +1608,12 @@ impl Ui {
             row.append(&gtk::Label::new(Some(s)));
             b.append(&row);
         }
+        if let Page::Album(id) = *page {
+            let edit = gtk::Button::builder().label("Edit Album").halign(gtk::Align::Start).margin_top(8).build();
+            let me = self.clone();
+            edit.connect_clicked(move |_| crate::dialogs::album(&me, Some(id), Vec::new()));
+            b.append(&edit);
+        }
         if *page == Page::Photos && !self.scanning.get() {
             let choose = gtk::Button::builder().label("Choose Folder…").halign(gtk::Align::Start).css_classes(["suggested-action"]).build();
             let me = self.clone();
