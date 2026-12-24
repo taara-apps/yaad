@@ -29,7 +29,8 @@ pub struct Tile {
 impl PartialEq for Tile {
     fn eq(&self, b: &Tile) -> bool {
         let same = |a: &Item, b: &Item| {
-            (a.id(), &a.key, a.photo.favourite, &a.caption) == (b.id(), &b.key, b.photo.favourite, &b.caption)
+            (a.id(), &a.key, a.photo.favourite, &a.caption, a.has_raw())
+                == (b.id(), &b.key, b.photo.favourite, &b.caption, b.has_raw())
         };
         (self.x, self.y, self.width, self.height, self.stack) == (b.x, b.y, b.width, b.height, b.stack)
             && self.why == b.why
