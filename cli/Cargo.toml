@@ -10,11 +10,16 @@ repository.workspace = true
 name = "yaad-brick"
 path = "src/main.rs"
 
+[features]
+default = ["heic"]
+# HEVC, which HEIC photos are made of, has patents in some countries.
+heic = ["yaad-scan/heic", "yaad-thumb/heic"]
+
 [dependencies]
 yaad-models = { path = "../bricks/models" }
 yaad-layout = { path = "../bricks/layout" }
 yaad-query = { path = "../bricks/query" }
-yaad-scan = { path = "../bricks/scan" }
-yaad-thumb = { path = "../bricks/thumb" }
+yaad-scan = { path = "../bricks/scan", default-features = false }
+yaad-thumb = { path = "../bricks/thumb", default-features = false }
 yaad-tidy = { path = "../bricks/tidy" }
 yaad-update = { path = "../bricks/update" }

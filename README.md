@@ -54,6 +54,9 @@ sudo dnf install gcc gtk4-devel libadwaita-devel                            # Fe
 cargo run --release
 ```
 
+HEIC photos use HEVC, which has patents in some countries. To build Yaad without it, add
+`--no-default-features`.
+
 The code is split into parts that work without each other; [docs/bricks.md](docs/bricks.md) says what
 each one does. Run `scripts/check.sh` before you send a change.
 

@@ -1,6 +1,10 @@
 //! Makes small, upright copies of photos and keeps them in a cache folder.
 //! The original is only ever read.
 
+#[cfg(feature = "heic")]
+mod heif;
+#[cfg(not(feature = "heic"))]
+#[path = "no_heif.rs"]
 mod heif;
 
 use std::fs::File;

@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = ["heic"]
+# HEVC, which HEIC photos are made of, has patents in some countries.
+heic = ["yaad-scan/heic", "yaad-thumb/heic"]
+
 [dependencies]
 adw = { version = "0.8", package = "libadwaita", features = ["v1_5"] }
 async-channel = "2.5"
@@ -19,8 +24,8 @@ yaad-library = { path = "../bricks/library" }
 yaad-models = { path = "../bricks/models" }
 yaad-layout = { path = "../bricks/layout" }
 yaad-query = { path = "../bricks/query" }
-yaad-scan = { path = "../bricks/scan" }
-yaad-thumb = { path = "../bricks/thumb" }
+yaad-scan = { path = "../bricks/scan", default-features = false }
+yaad-thumb = { path = "../bricks/thumb", default-features = false }
 yaad-tidy = { path = "../bricks/tidy" }
 yaad-update = { path = "../bricks/update" }
 

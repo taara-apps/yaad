@@ -10,4 +10,5 @@ for toml in bricks/*/Cargo.toml; do
   fi
 done
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --no-default-features -- -D warnings
 cargo test --workspace

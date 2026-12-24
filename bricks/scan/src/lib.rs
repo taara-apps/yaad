@@ -2,14 +2,21 @@
 //! size, date, place and camera. It changes nothing and remembers nothing.
 
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::BufReader;
+#[cfg(feature = "heic")]
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use exif::{In, Tag, Value};
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 
 /// The kinds of file Yaad can show.
-pub const EXTENSIONS: [&str; 11] = ["jpg", "jpeg", "png", "webp", "gif", "tif", "tiff", "bmp", "heic", "heif", "hif"];
+pub const EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "gif", "tif", "tiff", "bmp",
+    #[cfg(feature = "heic")] "heic",
+    #[cfg(feature = "heic")] "heif",
+    #[cfg(feature = "heic")] "hif",
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
@@ -149,6 +156,7 @@ pub fn preview(path: &Path) -> Option<Preview> {
     .ok()?
 }
 
+#[cfg(feature = "heic")]
 fn heif(path: &Path) -> bool {
     let mut start = [0; 8];
     File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && start[4..] == *b"ftyp"
@@ -156,6 +164,7 @@ fn heif(path: &Path) -> bool {
 
 /// The size of a HEIF photo, upright. The pixels are most of the file, and
 /// not needed for this: they are not read.
+#[cfg(feature = "heic")]
 fn heif_size(path: &Path) -> Result<(u32, u32), String> {
     let mut f = File::open(path).map_err(|e| e.to_string())?;
     let len = f.metadata().map_err(|e| e.to_string())?.len();
@@ -188,6 +197,7 @@ fn heif_size(path: &Path) -> Result<(u32, u32), String> {
 
 /// Width and height of the file's picture, and if it's upright already.
 fn size(path: &Path) -> Result<(u32, u32, bool), String> {
+    #[cfg(feature = "heic")]
     if heif(path) {
         return heif_size(path).map(|(w, h)| (w, h, true));
     }
@@ -401,6 +411,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "heic")]
     fn a_heic_photo_is_measured_upright() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("IMG_1.HEIC");
