@@ -21,7 +21,7 @@ The pictures are from NASA and the Library of Congress; the
 [website](https://taara-apps.github.io/yaad/#credits) says who took them.
 
 Yaad is written in Rust with GTK 4 and libadwaita. It reads the photos in `~/Pictures`, or a folder
-you choose, and does not edit them. When you delete a photo it goes to Yaad's Trash. After 30 days, or
+you choose, and does not change them. When you delete a photo it goes to Yaad's Trash. After 30 days, or
 when you empty it, the file moves to the computer's own Trash.
 
 ## What works
@@ -39,6 +39,10 @@ when you empty it, the file moves to the computer's own Trash.
 - Memories: short stories of trips, full days, birthdays and this week in other years. You can play
   them. No model makes them, only dates, places and the names you gave
 - Clean Up finds copies, similar shots, blurry photos and old screenshots. You decide what goes
+- An editor for photos and videos: light, colours, crop, straighten, arrows and boxes, and solid covers
+  for private parts. It saves a copy, and never changes the original
+- Remove people and things from a photo, or copy the subject without its background. It needs a download
+  of 61 MB, which starts when you ask for it
 - A check for new versions, when you ask or once a day. It is off until you turn it on
 - Light and dark styles, and layouts for phones and tablets
 - People: Yaad groups the faces in your photos, and you give the names. It needs a download of 39 MB,
@@ -52,8 +56,7 @@ photo, and you can look at each of them.
 
 ## What's missing
 
-HDR photos, trimming a video, pets, import, sharing, the editor and the
-locked album. Yaad tells you about a new version, but doesn't install it.
+HDR photos, pets, import, sharing and the locked album. Yaad tells you about a new version, but doesn't install it.
 
 If something breaks, please [open an issue](https://github.com/taara-apps/yaad/issues).
 

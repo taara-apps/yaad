@@ -13,7 +13,10 @@ command-line tool put them together.
 | `faces` | Finds faces, lines them up, and puts one person's together; `models` runs the networks | `yaad-brick faces yunet.onnx sface.onnx 0.45 *.jpg` |
 | `fetch` | Downloads a file of which the size and SHA-256 sum are known | `yaad-brick fetch URL SIZE SUM FILE` |
 | `choose` | Looks at the computer: how hard models may work, and if it's too hot for them | `yaad-brick computer` |
-| `film` | Takes a picture out of a video, with GStreamer | `yaad-brick film a.mp4 512 a.jpg` |
+| `edit` | Changes a copy of a photo: light, colours, crop, turns, marks, and the best crop | `yaad-brick edit a.jpg b.jpg light=20 ratio=1` |
+| `objects` | Finds things in a photo, and makes the hole where one was; `models` runs the networks | `yaad-brick remove SEG.onnx MIGAN.onnx dog a.jpg b.jpg` |
+| `copy` | Writes the date, camera and place into a copy, or leaves the place out | `yaad-brick edit a.jpg b.jpg turn=1` |
+| `film` | Takes a picture out of a video, or makes a new video from a part of it, with GStreamer | `yaad-brick film a.mp4 512 a.jpg` |
 | `raw` | Makes a picture from what the sensor of a camera saw | `yaad-brick develop a.nef 2560 a.jpg` |
 | `place` | What a place is called, and the outlines of the world, without the internet | `yaad-brick place 45.42 -75.70` |
 | `streets` | Pieces of the street map from openstreetmap.org, kept for a month | A folder of pictures |
