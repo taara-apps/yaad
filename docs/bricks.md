@@ -16,6 +16,7 @@ command-line tool put them together.
 | `film` | Takes a picture out of a video, with GStreamer | `yaad-brick film a.mp4 512 a.jpg` |
 | `raw` | Makes a picture from what the sensor of a camera saw | `yaad-brick develop a.nef 2560 a.jpg` |
 | `place` | What a place is called, and the outlines of the world, without the internet | `yaad-brick place 45.42 -75.70` |
+| `streets` | Pieces of the street map from openstreetmap.org, kept for a month | A folder of pictures |
 | `tidy` | Colours, sharpness, likeness, without a model | `yaad-brick look a.jpg` |
 | `update` | Asks github.com for a newer version, when told to | `yaad-brick update` |
 | `meaning` | Turns words and photos into numbers and compares them; `models` runs the networks | `yaad-brick find SEE.onnx READ.onnx tokenizer.model "red boat" *.jpg` |

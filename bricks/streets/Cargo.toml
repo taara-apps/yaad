@@ -1,0 +1,13 @@
+[package]
+name = "yaad-streets"
+description = "Pieces of the street map, from OpenStreetMap, kept for a while"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+
+[dev-dependencies]
+tempfile = "3"
