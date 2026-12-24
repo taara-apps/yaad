@@ -18,6 +18,7 @@ const HELP: &str = "Yaad's bricks, one at a time.
   yaad-brick faces YUNET NET LIMIT PHOTO…   who is in them; NET is AuraFace, or SFace
                                     if its file is called so, and LIMIT how
                                     alike two faces must be, 0 to 1
+  yaad-brick fetch URL SIZE SUM TO  downloads a file whose size and SHA-256 are known
   yaad-brick computer               which models suit this computer
   yaad-brick update                 is there a newer Yaad? (asks github.com)
 ";
@@ -114,6 +115,14 @@ fn run(args: &[&str]) -> Result<(), String> {
         ["model", "check", folder] => {
             let p = pack(folder)?;
             println!("{} ({})\ndoes\t{:?}\nprogram\t{}", p.name, p.id, p.does, p.is_program());
+        }
+        ["fetch", from, size, sum, to] => {
+            let w = yaad_fetch::Wanted { from, size: size.parse().map_err(|_| "SIZE is a number of bytes")?, sum };
+            let go = std::sync::atomic::AtomicBool::new(false);
+            yaad_fetch::fetch(&w, Path::new(to), &go, |_| ()).map_err(|e| match e {
+                yaad_fetch::Failed::Stopped => "stopped".to_owned(),
+                yaad_fetch::Failed::Because(why) => why,
+            })?;
         }
         ["faces", yunet, net, limit, photos @ ..] if !photos.is_empty() => {
             faces(yunet, net, limit.parse().map_err(|_| "LIMIT is a number, such as 0.4")?, photos)?;

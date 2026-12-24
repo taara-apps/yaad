@@ -1,0 +1,14 @@
+[package]
+name = "yaad-fetch"
+description = "Downloads one file, and keeps it only if it's exactly the right one"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sha2 = "0.10"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+
+[dev-dependencies]
+tempfile = "3"

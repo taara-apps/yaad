@@ -11,6 +11,7 @@ command-line tool put them together.
 | `query` | Understands a search | `yaad-brick query beach in summer` |
 | `layout` | Places photos of any shape so that they fill the width | `yaad-brick layout 1000 1.5 0.67 1.5` |
 | `faces` | Finds faces, lines them up, and puts one person's together; `models` runs the networks | `yaad-brick faces yunet.onnx sface.onnx 0.45 *.jpg` |
+| `fetch` | Downloads a file of which the size and SHA-256 sum are known | `yaad-brick fetch URL SIZE SUM FILE` |
 | `choose` | Looks at the computer: how hard models may work, and if it's too hot for them | `yaad-brick computer` |
 | `raw` | Makes a picture from what the sensor of a camera saw | `yaad-brick develop a.nef 2560 a.jpg` |
 | `tidy` | Colours, sharpness, likeness, without a model | `yaad-brick look a.jpg` |
