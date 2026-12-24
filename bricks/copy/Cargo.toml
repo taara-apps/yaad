@@ -1,0 +1,13 @@
+[package]
+name = "yaad-copy"
+description = "Gives a copy of a photo what the original says about itself, with or without the place"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kamadak-exif = "0.6"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg"] }

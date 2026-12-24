@@ -85,11 +85,11 @@ fn one(mut from: impl BufRead) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     Some((out, (!colours.is_empty()).then_some(colours)))
 }
 
-pub fn write(img: &RgbImage) -> Result<Vec<u8>, String> {
+pub fn write(img: &RgbImage, quality: i32) -> Result<Vec<u8>, String> {
     let (w, h) = (img.width() as usize, img.height() as usize);
     let from = Image { pixels: &img.as_raw()[..], width: w, pitch: w * 3, height: h, format: PixelFormat::RGB };
     let mut c = Compressor::new().map_err(|e| e.to_string())?;
-    c.set_quality(85).map_err(|e| e.to_string())?;
+    c.set_quality(quality).map_err(|e| e.to_string())?;
     c.set_subsamp(Subsamp::None).map_err(|e| e.to_string())?;
     c.compress_to_vec(from).map_err(|e| e.to_string())
 }
@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn reads_what_it_writes() {
-        let bytes = write(&photo()).unwrap();
+        let bytes = write(&photo(), 85).unwrap();
         let (img, colours) = read(&bytes[..], 800, true).unwrap();
         assert_eq!((img.dimensions(), colours), ((800, 600), None));
         assert!(img.iter().zip(photo().iter()).all(|(a, b)| a.abs_diff(*b) < 8));
@@ -114,10 +114,10 @@ mod tests {
 
     #[test]
     fn stops_where_the_picture_ends() {
-        let mut bytes = write(&photo()).unwrap();
+        let mut bytes = write(&photo(), 85).unwrap();
         // A small picture in the words, and a profile in two parts, the
         // second one first.
-        let inside = write(&RgbImage::new(8, 8)).unwrap();
+        let inside = write(&RgbImage::new(8, 8), 85).unwrap();
         let mut words = Vec::new();
         for (mark, body) in [(0xe1, inside), (0xe2, b"ICC_PROFILE\0\x02\x02cd".to_vec()), (0xe2, b"ICC_PROFILE\0\x01\x02ab".to_vec())] {
             words.extend([0xff, mark]);
@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn a_broken_file_is_left_to_the_usual_way() {
-        let bytes = write(&photo()).unwrap();
+        let bytes = write(&photo(), 85).unwrap();
         for part in [0, 1, 2, 3, 20, 200, bytes.len() / 2, bytes.len() - 100] {
             assert!(read(&bytes[..part], 120, true).is_none(), "{part}");
         }

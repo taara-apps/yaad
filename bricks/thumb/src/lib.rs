@@ -247,6 +247,12 @@ pub fn cached(
     Ok(to)
 }
 
+/// The bytes of a JPEG for people to keep: larger than a copy for the cache,
+/// and nobody sees the difference to the pixels.
+pub fn jpeg(img: &RgbImage) -> Result<Vec<u8>, String> {
+    jpeg::write(img, 94)
+}
+
 /// Write a JPEG so that nobody ever sees half of one.
 pub fn save(img: &RgbImage, to: &Path) -> Result<(), String> {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -259,7 +265,7 @@ pub fn save(img: &RgbImage, to: &Path) -> Result<(), String> {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let write = || -> Result<(), String> {
-        std::fs::write(&part, jpeg::write(img)?).map_err(|e| e.to_string())?;
+        std::fs::write(&part, jpeg::write(img, 85)?).map_err(|e| e.to_string())?;
         std::fs::rename(&part, to).map_err(|e| e.to_string())
     };
     write().inspect_err(|_| {
