@@ -224,6 +224,7 @@ impl Ui {
             .css_classes(["search"])
             .hexpand(true)
             .build();
+        crate::dialogs::named(&entry, "Search people, places, things or text");
         let find = gtk::Box::builder().orientation(vertical).spacing(16).margin_top(16).margin_bottom(16).build();
         find.append(&adw::Clamp::builder().maximum_size(480).margin_start(16).margin_end(16).child(&entry).build());
         let chips = gtk::Box::builder().orientation(vertical).build();
@@ -307,6 +308,12 @@ impl Ui {
         let layers = gtk::Overlay::builder().child(&split).build();
         layers.add_overlay(&orbit);
         layers.add_overlay(&viewer.root);
+        // What an open photo covers is not there for the keyboard or a screen reader.
+        let under = layers.child().expect("what is under the viewer");
+        viewer.root.connect_visible_notify(move |v| {
+            under.set_can_focus(!v.is_visible());
+            under.update_state(&[gtk::accessible::State::Hidden(v.is_visible())]);
+        });
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&layers));
         let window = adw::ApplicationWindow::builder()
@@ -1418,7 +1425,9 @@ impl Ui {
         if arrow {
             b.append(&gtk::Image::from_icon_name("yaad-next-symbolic"));
         }
-        gtk::ListBoxRow::builder().child(&b).build()
+        let row = gtk::ListBoxRow::builder().child(&b).build();
+        crate::dialogs::named(&row, &if count > 0 { format!("{name}, {count}") } else { name.to_owned() });
+        row
     }
 
     /// The rail on tablets and the bar at the bottom of phones.

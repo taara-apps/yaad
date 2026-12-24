@@ -126,6 +126,7 @@ impl Viewer {
         side.append(&main);
         side.append(&panel_scroll);
         let root = gtk::Box::builder().visible(false).focusable(true).css_classes(["viewer"]).build();
+        crate::dialogs::named(&root, "Photo");
         root.append(&side);
 
         let me = Rc::new(Viewer {

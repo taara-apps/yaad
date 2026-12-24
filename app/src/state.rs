@@ -99,7 +99,10 @@ impl Item {
 
     /// What it is, for people who can't see it.
     pub fn says(&self) -> String {
-        if self.caption.is_empty() { format!("Photo, {}", self.date()) } else { self.caption.clone() }
+        let name = std::path::Path::new(&self.photo.file.path).file_stem().unwrap_or_default().to_string_lossy();
+        let what = if self.caption.is_empty() { &name } else { self.caption.trim_end_matches('.') };
+        let loved = if self.photo.favourite { ", favourite" } else { "" };
+        format!("{what}, {}{loved}", self.date())
     }
 
     pub fn has(&self, chips: &[Chip]) -> bool {

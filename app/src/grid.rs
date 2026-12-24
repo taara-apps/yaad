@@ -126,6 +126,7 @@ impl Grid {
             .factory(&factory)
             .css_classes(["wall"])
             .build();
+        crate::dialogs::named(&view, "Photos");
         let scroll = gtk::ScrolledWindow::builder()
             // Not Never: rows made for a wide window would keep it wide.
             .hscrollbar_policy(gtk::PolicyType::External)

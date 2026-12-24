@@ -51,6 +51,7 @@ pub fn album(ui: &Rc<Ui>, old: Option<i64>, ids: Vec<i64>) {
     let vertical = gtk::Orientation::Vertical;
     let body = gtk::Box::builder().orientation(vertical).spacing(16).margin_start(24).margin_end(24).margin_bottom(24).margin_top(4).build();
     let name = gtk::Entry::builder().placeholder_text("Summer 2027").activates_default(true).build();
+    named(&name, "Name");
     name.set_text(was.as_ref().map_or("", |a| &a.name));
     let field = gtk::Box::builder().orientation(vertical).spacing(6).build();
     field.append(&words("Name", "name"));
@@ -148,6 +149,7 @@ pub fn album(ui: &Rc<Ui>, old: Option<i64>, ids: Vec<i64>) {
 /// Make an album group, or change one.
 pub fn group_name(ui: &Rc<Ui>, old: Option<String>) {
     let name = gtk::Entry::builder().placeholder_text("Work").activates_default(true).build();
+    named(&name, "Name");
     name.set_text(old.as_deref().unwrap_or_default());
     let ask = adw::AlertDialog::builder().heading(if old.is_some() { "Edit Group" } else { "New Group" }).extra_child(&name).build();
     ask.add_response("cancel", "Cancel");
@@ -193,6 +195,7 @@ pub fn add_to_album(ui: &Rc<Ui>, ids: Vec<i64>) {
     }
     let vertical = gtk::Orientation::Vertical;
     let find = gtk::Entry::builder().placeholder_text("Search albums").primary_icon_name("system-search-symbolic").css_classes(["search"]).build();
+    named(&find, "Search albums");
     let holder = gtk::Box::builder().orientation(vertical).build();
     let body = gtk::Box::builder().orientation(vertical).spacing(16).margin_start(24).margin_end(24).margin_bottom(24).margin_top(4).build();
     body.append(&find);
@@ -243,7 +246,9 @@ pub fn add_to_album(ui: &Rc<Ui>, ids: Vec<i64>) {
             if ids.iter().all(|i| a.photos.contains(i)) {
                 b.append(&gtk::Image::from_icon_name("yaad-check-symbolic"));
             }
-            list.append(&gtk::ListBoxRow::builder().child(&b).build());
+            let row = gtk::ListBoxRow::builder().child(&b).build();
+            named(&row, &format!("{}, {}", a.name, photos(inside.len())));
+            list.append(&row);
         }
         let to: Vec<i64> = hits.iter().map(|a| a.id).collect();
         let (me, ids) = (me.clone(), ids.clone());
@@ -295,7 +300,9 @@ pub fn shortcuts(ui: &Rc<Ui>) {
         for k in keys.split(' ') {
             b.append(&gtk::Label::builder().label(k).valign(gtk::Align::Center).css_classes(["keycap"]).build());
         }
-        list.append(&gtk::ListBoxRow::builder().child(&b).activatable(false).build());
+        let row = gtk::ListBoxRow::builder().child(&b).activatable(false).build();
+        named(&row, &format!("{name}, {keys}"));
+        list.append(&row);
     }
     let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_start(24).margin_end(24).margin_top(4).margin_bottom(24).build();
     b.append(&list);
@@ -356,6 +363,11 @@ const NEWS: &str = "<p>The first version. It has:</p>\
 
 // ------------------------------------------------------------ preferences
 
+/// What a screen reader says for something that has no words of its own.
+pub fn named(what: &impl IsA<gtk::Accessible>, name: &str) {
+    what.update_property(&[gtk::accessible::Property::Label(name)]);
+}
+
 /// A setting: what it is, a line about it, and the control.
 pub fn row(name: &str, about: &str, control: Option<&gtk::Widget>) -> gtk::ListBoxRow {
     let b = gtk::Box::builder().spacing(12).margin_top(8).margin_bottom(8).build();
@@ -370,7 +382,9 @@ pub fn row(name: &str, about: &str, control: Option<&gtk::Widget>) -> gtk::ListB
         b.append(c);
     }
     // The name is what the search in Preferences looks at.
-    gtk::ListBoxRow::builder().child(&b).activatable(false).name(format!("{name}\n{about}")).css_classes(["set"]).build()
+    let row = gtk::ListBoxRow::builder().child(&b).activatable(false).name(format!("{name}\n{about}")).css_classes(["set"]).build();
+    named(&row, name);
+    row
 }
 
 pub fn switch(name: &str, on: bool, f: impl Fn(bool) + 'static) -> gtk::Widget {
@@ -527,6 +541,7 @@ fn fits(typed: &str, setting: &str) -> bool {
 pub fn preferences(ui: &Rc<Ui>) {
     let vertical = gtk::Orientation::Vertical;
     let find = gtk::SearchEntry::builder().placeholder_text("Search settings").css_classes(["find"]).build();
+    named(&find, "Search settings");
     find.set_width_chars(5);
     find.set_max_width_chars(10);
     let tabs = gtk::Box::builder()
