@@ -1,0 +1,9 @@
+[package]
+name = "yaad-memory"
+description = "Finds the trips, days and people in photos that are worth another look"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

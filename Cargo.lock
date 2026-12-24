@@ -3950,6 +3950,7 @@ dependencies = [
  "yaad-layout",
  "yaad-library",
  "yaad-meaning",
+ "yaad-memory",
  "yaad-models",
  "yaad-place",
  "yaad-query",
@@ -3975,6 +3976,7 @@ dependencies = [
  "yaad-film",
  "yaad-layout",
  "yaad-meaning",
+ "yaad-memory",
  "yaad-models",
  "yaad-place",
  "yaad-query",
@@ -4023,6 +4025,10 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "prost",
 ]
+
+[[package]]
+name = "yaad-memory"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "yaad-models"
