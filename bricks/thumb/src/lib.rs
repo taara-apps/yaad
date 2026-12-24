@@ -1,29 +1,121 @@
 //! Makes small, upright copies of photos and keeps them in a cache folder.
 //! The original is only ever read.
 
+use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
+use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage, imageops};
+
+pub type Pixels = RgbImage;
 
 /// Decode a photo, turn it upright and fit it in a `size` square. Small
 /// photos stay as they are.
 pub fn make(path: &Path, size: u32) -> Result<RgbImage, String> {
+    let small = read_small(path, size);
+    let (img, turn) = match small {
+        Some(img) => (img, turn_of(path)),
+        None => open(path)?,
+    };
+    let (w, h) = img.dimensions();
+    let fit = f64::from(size) / f64::from(w.max(h));
+    let small = |side: u32| ((f64::from(side) * fit).round() as u32).max(1);
+    let img = if fit < 1.0 { shrink(&img, small(w), small(h)) } else { img };
+    let mut img = DynamicImage::ImageRgb8(img);
+    img.apply_orientation(turn);
+    Ok(img.into_rgb8())
+}
+
+/// A large JPEG, read at a half, a quarter or an eighth of its size: the
+/// format allows that, and it takes far less memory. None if it doesn't pay,
+/// or if the usual way has to do it.
+fn read_small(path: &Path, size: u32) -> Option<RgbImage> {
+    let mut d = jpeg_decoder::Decoder::new(BufReader::new(File::open(path).ok()?));
+    d.read_info().ok()?;
+    let full = d.info()?;
+    // The size asked for is the least that comes back: twice, so that the
+    // last step still has something to average.
+    let least = |side: u16| (u32::from(side) * size * 2).div_ceil(u32::from(full.width.max(full.height)));
+    let (w, h) = d.scale(least(full.width).try_into().ok()?, least(full.height).try_into().ok()?).ok()?;
+    if w >= full.width || full.pixel_format != jpeg_decoder::PixelFormat::RGB24 {
+        return None;
+    }
+    let pixels = d.decode().ok()?;
+    RgbImage::from_raw(w.into(), h.into(), pixels)
+}
+
+/// Exactly this large, for a place on the screen: the middle of the picture,
+/// if its shape is different. Never larger than the picture is.
+pub fn exact(path: &Path, width: u32, height: u32) -> Result<RgbImage, String> {
+    let mut img = open(path)?.0;
+    let (w, h) = img.dimensions();
+    let fit = (f64::from(w) / f64::from(width)).min(f64::from(h) / f64::from(height));
+    let part = |side: u32, most: u32| ((f64::from(side) * fit).round() as u32).clamp(1, most);
+    let (cw, ch) = (part(width, w), part(height, h));
+    if (cw, ch) != (w, h) {
+        img = imageops::crop_imm(&img, (w - cw) / 2, (h - ch) / 2, cw, ch).to_image();
+    }
+    Ok(if fit > 1.0 { shrink(&img, width, height) } else { img })
+}
+
+fn turn_of(path: &Path) -> Orientation {
+    let turn = || ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?.orientation().ok();
+    turn().unwrap_or(Orientation::NoTransforms)
+}
+
+/// The picture as it's stored, and how it has to be turned.
+fn open(path: &Path) -> Result<(RgbImage, Orientation), String> {
     let mut decoder = ImageReader::open(path)
         .map_err(|e| e.to_string())?
         .with_guessed_format()
         .map_err(|e| e.to_string())?
         .into_decoder()
         .map_err(|e| e.to_string())?;
-    let turn = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-    if img.width() > size || img.height() > size {
-        img = img.thumbnail(size, size);
+    let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    Ok((flat(DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?), turn))
+}
+
+/// Which pixels a smaller pixel covers, and how much of each.
+fn covers(from: u32, to: u32) -> Vec<Vec<(usize, f32)>> {
+    let step = f64::from(from) / f64::from(to);
+    let part = |i: u32| {
+        let (a, b) = (f64::from(i) * step, f64::from(i + 1) * step);
+        let last = (b.ceil() as u32).min(from);
+        (a as u32..last).map(move |p| {
+            let share = (f64::from(p + 1).min(b) - f64::from(p).max(a)) / step;
+            (p as usize, share.max(0.0) as f32)
+        })
+    };
+    (0..to).map(|i| part(i).collect()).collect()
+}
+
+/// A smaller picture: each pixel is the average of all it covers.
+fn shrink(img: &RgbImage, width: u32, height: u32) -> RgbImage {
+    let line = img.width() as usize * 3;
+    let from = img.as_raw();
+    let across = covers(img.width(), width);
+    let mut out = Vec::with_capacity(width as usize * height as usize * 3);
+    let mut sums = vec![0f32; line];
+    for rows in covers(img.height(), height) {
+        sums.fill(0.0);
+        for (y, share) in rows {
+            for (s, p) in sums.iter_mut().zip(&from[y * line..(y + 1) * line]) {
+                *s += f32::from(*p) * share;
+            }
+        }
+        for pixels in &across {
+            let mut rgb = [0.5f32; 3];
+            for &(x, share) in pixels {
+                for (c, s) in rgb.iter_mut().zip(&sums[x * 3..x * 3 + 3]) {
+                    *c += s * share;
+                }
+            }
+            out.extend(rgb.map(|c| c as u8));
+        }
     }
-    img.apply_orientation(turn);
-    Ok(flat(img))
+    RgbImage::from_raw(width, height, out).expect("as many pixels as it needs")
 }
 
 /// JPEG has no see-through parts: those become white.
@@ -42,7 +134,10 @@ fn flat(img: DynamicImage) -> RgbImage {
 
 /// A small, exact-size copy for comparing pictures: pixels as R, G, B.
 pub fn sample(img: &RgbImage, width: u32, height: u32) -> Vec<u8> {
-    imageops::resize(img, width, height, imageops::FilterType::Triangle).into_raw()
+    if img.width() < width || img.height() < height {
+        return imageops::resize(img, width, height, imageops::FilterType::Triangle).into_raw();
+    }
+    shrink(img, width, height).into_raw()
 }
 
 /// Where the copy of a photo is, or would be. `modified` is part of the
@@ -95,6 +190,41 @@ pub fn save(img: &RgbImage, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_jpeg_the_quick_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("large.jpg");
+        let img = RgbImage::from_fn(1601, 1200, |x, y| Rgb([(x / 8) as u8, (y / 6) as u8, 90]));
+        img.save(&p).unwrap();
+        let quick = read_small(&p, 200).expect("a JPEG can do this");
+        assert!(quick.width() < 1000, "{}", quick.width());
+        let (a, b) = (make(&p, 200).unwrap(), shrink(&img, 200, 150));
+        assert_eq!(a.dimensions(), (200, 150));
+        let off = a.as_raw().iter().zip(b.as_raw()).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(off < Some(6), "{off:?}");
+        assert!(read_small(&p, 1000).is_none(), "nothing to win");
+    }
+
+    #[test]
+    fn fills_a_place_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.png");
+        RgbImage::from_fn(300, 200, |x, _| Rgb([if x < 150 { 0 } else { 255 }; 3])).save(&p).unwrap();
+        let e = exact(&p, 100, 100).unwrap();
+        assert_eq!(e.dimensions(), (100, 100));
+        assert_eq!((e.get_pixel(48, 9).0[0], e.get_pixel(52, 9).0[0]), (0, 255), "the middle");
+        assert_eq!(exact(&p, 900, 600).unwrap().dimensions(), (300, 200), "never larger than it is");
+    }
+
+    #[test]
+    fn a_smaller_picture_is_the_average() {
+        let img = RgbImage::from_fn(5, 4, |x, _| if x < 2 { Rgb([200, 100, 0]) } else { Rgb([0, 100, 50]) });
+        let s = shrink(&img, 2, 1);
+        // Two and a half pixels each: the left one is 4/5 red.
+        assert_eq!((s.get_pixel(0, 0).0, s.get_pixel(1, 0).0), ([160, 100, 10], [0, 100, 50]));
+        assert_eq!(shrink(&img, 5, 4), img);
+    }
 
     #[test]
     fn small_copy_keeps_its_shape_and_the_original() {
