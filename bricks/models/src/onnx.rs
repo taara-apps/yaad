@@ -72,6 +72,20 @@ impl Net {
         }
     }
 
+    /// For a network that fills holes: a picture, and a mask that is 0 where
+    /// new pixels go. The answer is a picture like that one.
+    pub fn fill(&mut self, (width, height): (usize, usize), picture: Vec<u8>, mask: Vec<u8>) -> Result<Vec<u8>, String> {
+        let Plan::Runtime(s) = &mut self.plan else { return Err("This needs ONNX Runtime.".into()) };
+        let ask = move || {
+            use ort::value::Tensor;
+            let of = Tensor::from_array(([1, 3, height, width], picture))?;
+            let where_to = Tensor::from_array(([1, 1, height, width], mask))?;
+            let out = s.run(ort::inputs![of, where_to])?;
+            Ok::<_, ort::Error>(out[0].try_extract_tensor::<u8>()?.1.to_vec())
+        };
+        ask().map_err(|e| e.to_string())
+    }
+
     /// Every output, with its name.
     pub fn run(&mut self, shape: [usize; 4], numbers: Vec<f32>) -> Result<Vec<(String, Vec<f32>)>, String> {
         match &mut self.plan {
