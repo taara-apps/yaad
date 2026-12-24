@@ -23,6 +23,8 @@ NAMES = {
     "yaad-time": "calendar", "yaad-camera": "camera", "yaad-stack": "layers",
     "yaad-colour": "sun", "yaad-recent": "clock", "yaad-album": "folder",
     "yaad-library": "grid", "yaad-link": "link",
+    "yaad-general": "gear", "yaad-models": "chip", "yaad-lock": "lock",
+    "yaad-online": "wifi", "yaad-web": "globe", "yaad-update": "cdown", "yaad-done": "checkc",
     "yaad-minus": "minus", "yaad-down": "down", "yaad-edit": "pencil",
     # Names GTK and libadwaita ask for themselves.
     "system-search": "search", "edit-find": "search", "window-close": "x",

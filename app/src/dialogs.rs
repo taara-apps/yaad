@@ -1,5 +1,6 @@
 //! Preferences, shortcuts, About, and the small questions.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -9,7 +10,7 @@ use crate::grid::words;
 use crate::settings::Settings;
 use crate::state::{Page, photos};
 use crate::thumbs::Slot;
-use crate::ui::{Ui, card, clear, models_dir};
+use crate::ui::{Room, Ui, card, clear, models_dir};
 use crate::wrap::Wrap;
 use yaad_models::{Does, Pack};
 
@@ -321,7 +322,7 @@ pub fn about(ui: &Rc<Ui>) {
 fn row(name: &str, about: &str, control: Option<&gtk::Widget>) -> gtk::ListBoxRow {
     let b = gtk::Box::builder().spacing(12).margin_top(8).margin_bottom(8).build();
     let t = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).valign(gtk::Align::Center).build();
-    t.append(&words(name, "body"));
+    t.append(&words(name, "setting"));
     if !about.is_empty() {
         t.append(&words(about, "sub"));
     }
@@ -330,7 +331,8 @@ fn row(name: &str, about: &str, control: Option<&gtk::Widget>) -> gtk::ListBoxRo
         c.set_valign(gtk::Align::Center);
         b.append(c);
     }
-    gtk::ListBoxRow::builder().child(&b).activatable(false).build()
+    // The name is what the search in Preferences looks at.
+    gtk::ListBoxRow::builder().child(&b).activatable(false).name(format!("{name}\n{about}")).css_classes(["set"]).build()
 }
 
 fn switch(name: &str, on: bool, f: impl Fn(bool) + 'static) -> gtk::Widget {
@@ -349,42 +351,262 @@ fn group(page: &gtk::Box, title: &str) -> gtk::ListBox {
     list
 }
 
+/// The pages of Preferences, in order.
+const TABS: [(&str, &str); 3] =
+    [("General", "yaad-general-symbolic"), ("Smart Features", "yaad-smart-symbolic"), ("Models", "yaad-models-symbolic")];
+const MODELS: usize = 2;
+
+/// What people type for a setting that has another name.
+const ALSO: [(&str, &str); 7] = [
+    ("Style", "dark mode light theme appearance colour color"),
+    ("Watch for New Photos", "import folder"),
+    ("Fuzzy Search", "spelling typo mistakes"),
+    ("Only When Plugged In", "battery power charger"),
+    ("What Yaad Has Learned", "data privacy delete"),
+    ("Things", "tags labels"),
+    ("Add a Model", "install"),
+];
+
+struct Prefs {
+    ui: Rc<Ui>,
+    page: gtk::Box,
+    title: adw::WindowTitle,
+    find: gtk::SearchEntry,
+    tabs: gtk::Box,
+    /// Set while the search is changed from here, not by a person.
+    quiet: Cell<bool>,
+    tab: Cell<usize>,
+    /// The model job that is open, on the page of the models.
+    job: Cell<Option<usize>>,
+}
+
+/// Opens a page of Preferences, and a job on the page of the models.
+type Go = Rc<dyn Fn(usize, Option<usize>)>;
+
+impl Prefs {
+    fn fill(self: &Rc<Self>, tab: usize, page: &gtk::Box, job: Option<usize>) {
+        let me = self.clone();
+        let go: Go = Rc::new(move |tab, job| {
+            let me = me.clone();
+            // Not while the button that asked for it is still busy.
+            glib::idle_add_local_once(move || {
+                // What has the focus goes away: without this, Escape does too.
+                me.page.set_focusable(true);
+                me.page.grab_focus();
+                me.go(tab, job);
+            });
+        });
+        match tab {
+            0 => fill_general(&self.ui, page),
+            1 => fill_smart(&self.ui, page, &go),
+            _ => fill_models(&self.ui, page, job, &go),
+        }
+    }
+
+    fn go(self: &Rc<Self>, tab: usize, job: Option<usize>) {
+        self.tab.set(tab);
+        self.job.set(job);
+        self.quiet.set(true);
+        self.find.set_text("");
+        self.quiet.set(false);
+        self.show();
+    }
+
+    fn show(self: &Rc<Self>) {
+        self.ui.learned.borrow_mut().clear();
+        clear(&self.page);
+        let typed = self.find.text().trim().to_lowercase();
+        for (n, b) in children(&self.tabs).iter().enumerate() {
+            let here = typed.is_empty() && n == self.tab.get();
+            b.set_css_classes(if here { &["on"] } else { &[] });
+        }
+        if typed.is_empty() {
+            self.title.set_title(TABS[self.tab.get()].0);
+            self.fill(self.tab.get(), &self.page, self.job.get());
+        } else {
+            self.title.set_title("Search");
+            self.found(&typed);
+        }
+    }
+
+    /// The settings that fit what was typed, under the name of their page.
+    fn found(self: &Rc<Self>, typed: &str) {
+        for (tab, (name, _)) in TABS.iter().enumerate() {
+            let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
+            self.fill(tab, &page, None);
+            let mut any = false;
+            for part in children(&page) {
+                let mut here = false;
+                for piece in children(&part) {
+                    let Some(list) = piece.downcast_ref::<gtk::ListBox>() else {
+                        piece.set_visible(false);
+                        continue;
+                    };
+                    for row in children(list) {
+                        let fits = fits(typed, &row.widget_name());
+                        row.set_visible(fits);
+                        if fits && !here {
+                            row.add_css_class("lead");
+                        }
+                        here |= fits;
+                    }
+                }
+                part.set_visible(here);
+                any |= here;
+            }
+            if any {
+                page.prepend(&words(name, "heading"));
+                self.page.append(&page);
+            }
+        }
+        if self.page.first_child().is_none() {
+            let none = adw::StatusPage::builder()
+                .icon_name("system-search-symbolic")
+                .title("No Settings Found")
+                .description("Try another word.")
+                .css_classes(["compact"])
+                .build();
+            self.page.append(&none);
+        }
+    }
+}
+
+/// Does a setting, "its name, a line, about it", fit what was typed?
+fn fits(typed: &str, setting: &str) -> bool {
+    let (name, about) = setting.split_once('\n').unwrap_or((setting, ""));
+    let also = ALSO.iter().find(|a| a.0 == name).map_or("", |a| a.1);
+    yaad_query::alike(typed, name)
+        || typed.split_whitespace().all(|w| also.split(' ').any(|v| v.starts_with(w)))
+        || (typed.chars().count() > 2 && about.to_lowercase().contains(typed))
+}
+
 pub fn preferences(ui: &Rc<Ui>) {
     let vertical = gtk::Orientation::Vertical;
-    let page = || {
-        gtk::Box::builder().orientation(vertical).spacing(24).margin_start(24).margin_end(24).margin_top(4).margin_bottom(32).build()
-    };
-    let (general, smart, models) = (page(), page(), page());
-    fill_general(ui, &general);
-    fill_smart(ui, &smart);
-    fill_models(ui, &models, None);
-
-    let stack = gtk::Stack::builder().vexpand(true).build();
-    let tabs = gtk::Box::builder().css_classes(["segments"]).halign(gtk::Align::Center).margin_bottom(16).build();
-    let mut first: Option<gtk::ToggleButton> = None;
-    for (name, child) in [("General", &general), ("Smart Features", &smart), ("Models", &models)] {
-        let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(child).build();
-        stack.add_named(&scroll, Some(name));
-        let b = gtk::ToggleButton::builder().label(name).active(first.is_none()).build();
-        b.set_group(first.as_ref());
-        first.get_or_insert(b.clone());
-        let stack = stack.clone();
-        b.connect_toggled(move |b| {
-            if b.is_active() {
-                stack.set_visible_child_name(name);
-            }
-        });
-        tabs.append(&b);
+    let find = gtk::SearchEntry::builder().placeholder_text("Search settings").css_classes(["find"]).build();
+    find.set_width_chars(5);
+    find.set_max_width_chars(10);
+    let tabs = gtk::Box::builder()
+        .orientation(vertical)
+        .spacing(4)
+        .valign(gtk::Align::Center)
+        .css_classes(["tabs"])
+        .build();
+    for (name, icon) in TABS {
+        let b = gtk::Box::builder().spacing(12).build();
+        b.append(&gtk::Image::from_icon_name(icon));
+        b.append(&gtk::Label::new(Some(name)));
+        tabs.append(&gtk::Button::builder().child(&b).build());
     }
+    let page = gtk::Box::builder().orientation(vertical).spacing(24).margin_start(24).margin_end(24).margin_top(4).margin_bottom(32).build();
+    let title = adw::WindowTitle::new("", "");
+    let side = gtk::Box::builder().orientation(vertical).width_request(192).spacing(12).margin_start(20).margin_top(12).build();
+    let top = gtk::Box::builder().orientation(vertical).margin_start(16).margin_end(16).build();
+    let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&page).build();
     let body = gtk::Box::builder().orientation(vertical).build();
-    body.append(&tabs);
-    body.append(&stack);
-    let bar = adw::ToolbarView::builder().content(&body).build();
-    bar.add_top_bar(&adw::HeaderBar::new());
-    let d = adw::Dialog::builder().title("Preferences").content_width(560).content_height(600).child(&bar).build();
-    let me = ui.clone();
-    d.connect_closed(move |_| me.learned.borrow_mut().clear());
+    body.append(&top);
+    body.append(&scroll);
+    let header = adw::HeaderBar::new();
+    let bar = adw::ToolbarView::builder().content(&body).hexpand(true).build();
+    bar.add_top_bar(&header);
+    let whole = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    whole.append(&side);
+    whole.append(&bar);
+
+    let across = gtk::ScrolledWindow::builder()
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .hscrollbar_policy(gtk::PolicyType::External)
+        .hexpand(true)
+        .build();
+    header.set_title_widget(Some(&title));
+    side.append(&find);
+    side.append(&tabs);
+
+    let me = Rc::new(Prefs {
+        ui: ui.clone(), page, title, find, tabs,
+        quiet: Cell::default(), tab: Cell::default(), job: Cell::default(),
+    });
+    for (n, b) in children(&me.tabs).iter().filter_map(|w| w.downcast_ref::<gtk::Button>()).enumerate() {
+        let p = me.clone();
+        b.connect_clicked(move |_| p.go(n, None));
+    }
+    let p = me.clone();
+    me.find.connect_search_changed(move |_| {
+        if !p.quiet.get() {
+            p.show();
+        }
+    });
+    me.show();
+
+    let d = adw::Dialog::builder().title("Preferences").content_width(760).content_height(600).child(&whole).build();
+    d.set_size_request(340, 240);
+    // On phones the pages go in the bar, where they can be moved sideways,
+    // and the search goes over the page.
+    let place = {
+        let (me, d) = (me.clone(), d.downgrade());
+        Rc::new(move |phone: bool| {
+            let Some(d) = d.upgrade() else { return };
+            if phone != side.is_visible() {
+                return;
+            }
+            side.set_visible(!phone);
+            for w in children(&me.tabs) {
+                if let Some(icon) = w.first_child().and_then(|b| b.first_child()) {
+                    icon.set_visible(!phone);
+                }
+            }
+            let edge = if phone { 16 } else { 24 };
+            me.page.set_margin_start(edge);
+            me.page.set_margin_end(edge);
+            top.set_margin_bottom(if phone { 16 } else { 0 });
+            d.set_content_height(if phone { 740 } else { 600 });
+            if phone {
+                side.remove(&me.find);
+                side.remove(&me.tabs);
+                me.tabs.set_orientation(gtk::Orientation::Horizontal);
+                top.append(&me.find);
+                across.set_child(Some(&me.tabs));
+                header.set_title_widget(Some(&across));
+            } else {
+                top.remove(&me.find);
+                across.set_child(gtk::Widget::NONE);
+                me.tabs.set_orientation(gtk::Orientation::Vertical);
+                side.append(&me.find);
+                side.append(&me.tabs);
+                header.set_title_widget(Some(&me.title));
+            }
+        })
+    };
+    place(ui.room.get() == Room::Phone);
+    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 599px").expect("a condition"));
+    // Not while the dialog changes its size: see `place_groups`.
+    let p = place.clone();
+    narrow.connect_apply(move |_| {
+        let p = p.clone();
+        glib::idle_add_local_once(move || p(true));
+    });
+    narrow.connect_unapply(move |_| {
+        let p = place.clone();
+        glib::idle_add_local_once(move || p(false));
+    });
+    d.add_breakpoint(narrow);
+    let p = me.clone();
+    me.find.connect_stop_search(glib::clone!(#[weak] d, move |f| {
+        if f.text().is_empty() {
+            d.close();
+        } else {
+            f.set_text("");
+        }
+    }));
+    d.connect_closed(move |_| {
+        p.ui.learned.borrow_mut().clear();
+        // The page holds what holds the page.
+        clear(&p.page);
+    });
     d.present(Some(&ui.window));
+}
+
+fn children(of: &impl IsA<gtk::Widget>) -> Vec<gtk::Widget> {
+    std::iter::successors(of.first_child(), |w| w.next_sibling()).collect()
 }
 
 fn fill_general(ui: &Rc<Ui>, page: &gtk::Box) {
@@ -443,7 +665,7 @@ fn fill_general(ui: &Rc<Ui>, page: &gtk::Box) {
     folder_row(ui, &library);
 }
 
-fn fill_smart(ui: &Rc<Ui>, page: &gtk::Box) {
+fn fill_smart(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
     let find = group(page, "Find");
     find.append(&row("Search in Your Own Words", "Understands dates, seasons, colours and file names", None));
     let fuzzy = ui.settings.borrow().fuzzy;
@@ -456,6 +678,10 @@ fn fill_smart(ui: &Rc<Ui>, page: &gtk::Box) {
     find.append(&row("Fuzzy Search", "Finds “montain” as “mountain”", Some(&s)));
 
     let learning = group(page, "Learning");
+    let change = gtk::Button::builder().label("Change…").build();
+    let go = go.clone();
+    change.connect_clicked(move |_| go(MODELS, None));
+    learning.append(&row("Models", "Choose what reads your photos", Some(change.upcast_ref())));
     let plugged = ui.settings.borrow().plugged;
     let me = ui.clone();
     let s = switch("Only When Plugged In", plugged, move |on| {
@@ -500,22 +726,9 @@ pub fn models(s: &Settings) -> Vec<Pack> {
 }
 
 /// All the jobs, or one job and its models.
-fn fill_models(ui: &Rc<Ui>, page: &gtk::Box, job: Option<usize>) {
-    clear(page);
-    ui.learned.borrow_mut().clear();
-    let again = {
-        let (ui, page) = (ui.clone(), page.clone());
-        move |job| {
-            // Not while the button that asked for it is still busy.
-            let (ui, page) = (ui.clone(), page.clone());
-            glib::idle_add_local_once(move || {
-                // What has the focus goes away: without this, Escape does too.
-                page.set_focusable(true);
-                page.grab_focus();
-                fill_models(&ui, &page, job);
-            });
-        }
-    };
+fn fill_models(ui: &Rc<Ui>, page: &gtk::Box, job: Option<usize>, go: &Go) {
+    let go = go.clone();
+    let again = move |job| go(MODELS, job);
     let all = models(&ui.settings.borrow());
     match job {
         None => every_job(ui, page, &all, again),
@@ -738,4 +951,18 @@ fn tell(ui: &Rc<Ui>, title: &str, text: &str) {
     let d = adw::AlertDialog::builder().heading(title).body(text).build();
     d.add_response("ok", "Close");
     d.present(Some(&ui.window));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fits;
+
+    #[test]
+    fn settings_are_found_by_name_line_or_other_words() {
+        assert!(fits("fuzy", "Fuzzy Search\nFinds “montain” as “mountain”"));
+        assert!(fits("dark", "Style\nLight or not"));
+        assert!(fits("charger", "Only When Plugged In\nReads new photos"));
+        assert!(fits("receipts", "Text in Photos\nReads receipts, notes and signs"));
+        assert!(!fits("dark", "Fuzzy Search\nFinds “montain” as “mountain”"));
+    }
 }
