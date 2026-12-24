@@ -313,12 +313,14 @@ enum Engine {
 }
 
 impl Session {
-    pub fn open(pack: &Pack) -> Result<Session, String> {
+    /// `threads` is how many parts of the processor an `.onnx` file may use.
+    /// A program decides that for itself.
+    pub fn open(pack: &Pack, threads: usize) -> Result<Session, String> {
         Ok(Session(match &pack.runs {
             Runs::Program(run) => Engine::Program(program::Program::start(run, &pack.dir)?),
             Runs::Server { address, model } => Engine::Server(server::Server::find(address, model)?),
             #[cfg(feature = "onnx")]
-            Runs::Onnx(o) => Engine::Onnx(onnx::Model::load(o)?),
+            Runs::Onnx(o) => Engine::Onnx(onnx::Model::load(o, threads)?),
             #[cfg(not(feature = "onnx"))]
             Runs::Onnx(_) => return Err("This Yaad was built without ONNX.".into()),
         }))

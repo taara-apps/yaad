@@ -39,7 +39,7 @@ enum Files {
 
 enum Learn {
     /// The models that are on, and whether to wait for the charger.
-    Models(Vec<Pack>, bool),
+    Models { on: Vec<Pack>, plugged: bool, threads: usize },
     /// There may be new photos.
     Wake,
     /// Forget what one model said, or all of them.
@@ -84,8 +84,8 @@ impl Work {
         let _ = self.files.send(Files::Folder(folder.to_owned(), watch));
     }
 
-    pub fn models(&self, on: Vec<Pack>, plugged: bool) {
-        self.order(Learn::Models(on, plugged));
+    pub fn models(&self, on: Vec<Pack>, plugged: bool, threads: usize) {
+        self.order(Learn::Models { on, plugged, threads });
     }
 
     /// The system saves power, or no longer does.
@@ -371,7 +371,7 @@ struct Learner {
 
 impl Learner {
     fn run(&mut self, orders: &Receiver<Learn>) {
-        let (mut models, mut plugged) = (Vec::new(), true);
+        let (mut models, mut plugged, mut threads) = (Vec::new(), true, 1);
         let mut waiting = false;
         loop {
             // While waiting for the charger, look again each minute.
@@ -388,7 +388,7 @@ impl Learner {
                 match o {
                     Learn::Quit => return,
                     Learn::Wake => {}
-                    Learn::Models(m, p) => (models, plugged) = (m, p),
+                    Learn::Models { on, plugged: p, threads: t } => (models, plugged, threads) = (on, p, t),
                     Learn::Forget(m) => {
                         if let Err(e) = self.lib.forget(m.as_deref()) {
                             eprintln!("yaad: couldn't forget: {e}");
@@ -406,7 +406,7 @@ impl Learner {
                 if self.stop.load(Ordering::Relaxed) {
                     break;
                 }
-                if let Err(error) = self.show(m, plugged) {
+                if let Err(error) = self.show(m, plugged, threads) {
                     say(&self.tell, Event::Trouble { model: m.name.clone(), error });
                 }
                 say(&self.tell, Event::Learning { model: m.name.clone(), left: 0 });
@@ -416,7 +416,7 @@ impl Learner {
     }
 
     /// Show a model the photos it hasn't seen.
-    fn show(&mut self, m: &Pack, plugged: bool) -> Result<(), String> {
+    fn show(&mut self, m: &Pack, plugged: bool, threads: usize) -> Result<(), String> {
         let doubles = doubles(&self.lib).map_err(|e| e.to_string())?;
         let mut new = self.lib.unseen(&m.id).map_err(|e| e.to_string())?;
         new.retain(|p| !doubles.contains(&p.1));
@@ -441,7 +441,7 @@ impl Learner {
             }
             let s = match &mut session {
                 Some(s) => s,
-                None => session.insert(Session::open(m)?),
+                None => session.insert(Session::open(m, threads)?),
             };
             match s.look(&self.photo, Duration::from_secs(300), &self.stop) {
                 Ok(a) => {

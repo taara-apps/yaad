@@ -31,13 +31,14 @@ enum Plan {
 }
 
 impl Net {
-    pub fn open(file: &Path) -> Result<Net, String> {
+    /// `threads` is how many parts of the processor it may use.
+    pub fn open(file: &Path, threads: usize) -> Result<Net, String> {
         if !file.is_file() {
             return Err(format!("{} isn't there", file.display()));
         }
         let mut plan = Plan::Tract(None);
         if let Some((env, name)) = runtime() {
-            match runtime_plan(env, file) {
+            match runtime_plan(env, file, threads) {
                 Ok(s) => plan = Plan::Runtime(s),
                 Err(e) => eprintln!("yaad: {name} can't use {}: {e}", file.display()),
             }
@@ -90,13 +91,11 @@ fn ask_tract(
     names.zip(&out).map(|(n, t)| Ok((n.to_owned(), t.to_plain_array_view::<f32>()?.iter().copied().collect()))).collect()
 }
 
-fn runtime_plan(env: &Environment, file: &Path) -> Result<ort::session::Session, String> {
-    // Half of the processor, as everywhere, and no thread that waits by
-    // running in circles.
-    let hands = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
+fn runtime_plan(env: &Environment, file: &Path, threads: usize) -> Result<ort::session::Session, String> {
+    // Spinning: a thread that waits by running in circles.
     let make = || {
         ort::session::Session::builder(env)?
-            .with_intra_threads(hands)?
+            .with_intra_threads(threads.max(1))?
             .with_intra_op_spinning(false)?
             .commit_from_file(file)
     };
@@ -168,14 +167,14 @@ fn shape(how: &Onnx) -> [usize; 4] {
 }
 
 impl Model {
-    pub fn load(how: &Onnx) -> Result<Model, String> {
+    pub fn load(how: &Onnx, threads: usize) -> Result<Model, String> {
         let labels = std::fs::read_to_string(&how.labels)
             .map_err(|e| e.to_string())?
             .lines()
             .map(|l| l.trim().to_owned())
             .collect();
         Ok(Model {
-            net: Net::open(&how.file)?,
+            net: Net::open(&how.file, threads)?,
             labels,
             how: how.clone(),
         })

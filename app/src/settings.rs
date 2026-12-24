@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use gtk::glib;
 use serde::{Deserialize, Serialize};
+use yaad_choose::{Computer, Level};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
@@ -15,6 +16,9 @@ pub struct Settings {
     pub stack: bool,
     pub watch: bool,
     pub plugged: bool,
+    /// How much the models may ask of the computer: `auto`, `light`,
+    /// `standard` or `best`.
+    pub power: String,
     /// Which model does which job: `things`, `text`, `captions` → its id.
     pub jobs: BTreeMap<String, String>,
     /// Another app on this computer that has a model.
@@ -41,6 +45,7 @@ impl Default for Settings {
             stack: true,
             watch: true,
             plugged: true,
+            power: "auto".into(),
             jobs: BTreeMap::new(),
             server: "http://localhost:11434".into(),
             server_model: String::new(),
@@ -60,6 +65,18 @@ fn file() -> PathBuf {
 }
 
 impl Settings {
+    /// How many parts of the processor a model may use.
+    pub fn threads(&self) -> usize {
+        let c = Computer::here();
+        match self.power.as_str() {
+            "light" => Level::Light,
+            "standard" => Level::Standard,
+            "best" => Level::Best,
+            _ => Level::of(&c),
+        }
+        .threads(&c)
+    }
+
     pub fn load() -> Settings {
         let Ok(text) = std::fs::read_to_string(file()) else {
             return Settings::default();

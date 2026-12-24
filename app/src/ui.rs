@@ -435,7 +435,7 @@ impl Ui {
     pub fn send_models(&self) {
         let s = self.settings.borrow();
         let on = crate::dialogs::models(&s).into_iter().filter(|m| s.jobs.values().any(|j| *j == m.id)).collect();
-        self.work.models(on, s.plugged);
+        self.work.models(on, s.plugged, s.threads());
     }
 
     fn heard(self: &Rc<Self>, e: Event) {

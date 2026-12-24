@@ -33,6 +33,7 @@ when you empty it, the file moves to the computer's own Trash.
 - A check for new versions, when you ask or once a day. It is off until you turn it on
 - Light and dark styles, and layouts for phones and tablets
 - Tags, captions and text from a [model you add yourself](docs/models.md). Yaad comes with none.
+  How much of the processor they use depends on your computer, and you can change it
 
 It opens JPEG, HEIC, AVIF, PNG, WebP, GIF, TIFF, BMP and camera RAW files. A RAW and its JPEG are one
 photo, and you can look at each of them.

@@ -17,6 +17,7 @@ heic = ["yaad-scan/heic", "yaad-thumb/heic"]
 
 [dependencies]
 yaad-models = { path = "../bricks/models" }
+yaad-choose = { path = "../bricks/choose" }
 yaad-faces = { path = "../bricks/faces" }
 yaad-layout = { path = "../bricks/layout" }
 yaad-query = { path = "../bricks/query" }

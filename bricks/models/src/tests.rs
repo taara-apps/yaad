@@ -31,7 +31,7 @@ fn installs_asks_and_removes() {
     let models = d.path().join("models");
     let p = install(&from, &models).unwrap();
     assert!(p.dir.starts_with(models.canonicalize().unwrap()) && p.is_program());
-    let mut s = Session::open(&p).unwrap();
+    let mut s = Session::open(&p, 1).unwrap();
     for _ in 0..2 {
         let a = s.look(Path::new("/x.jpg"), SOON, &GO).unwrap();
         assert_eq!((a.tags, a.caption.as_str()), (vec!["Dog".into(), "Beach".into()], "A dog"));
@@ -48,7 +48,7 @@ fn a_model_that_fails_hangs_or_stops_is_an_error() {
     let d = tempfile::tempdir().unwrap();
     let ask = |id: &str, run: &str| {
         let dir = pack(d.path(), id, CARD, &[("run", run)]);
-        let mut s = Session::open(&Pack::read(&dir).unwrap()).unwrap();
+        let mut s = Session::open(&Pack::read(&dir).unwrap(), 1).unwrap();
         s.look(Path::new("/x.jpg"), Duration::from_millis(400), &GO).unwrap_err()
     };
     assert_eq!(ask("hangs", "#!/bin/sh\nexec sleep 60\n"), "The model took too long.");
@@ -77,7 +77,7 @@ fn says_what_is_wrong_with_a_folder() {
 fn runs_an_onnx_file() {
     let d = tempfile::tempdir().unwrap();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/mostly");
-    let mut s = Session::open(&Pack::read(&dir).unwrap()).unwrap();
+    let mut s = Session::open(&Pack::read(&dir).unwrap(), 1).unwrap();
     for (rgb, tag) in [([250, 10, 10], "Reddish"), ([10, 10, 250], "Bluish")] {
         let p = d.path().join("a.png");
         image::RgbImage::from_pixel(40, 20, image::Rgb(rgb)).save(&p).unwrap();

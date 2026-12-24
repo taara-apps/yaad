@@ -404,16 +404,17 @@ fn group(page: &gtk::Box, title: &str) -> gtk::ListBox {
 }
 
 /// The pages of Preferences, in order.
-const TABS: [(&str, &str); 4] = [
+const TABS: [(&str, &str); 5] = [
     ("General", "yaad-general-symbolic"),
     ("Smart Features", "yaad-smart-symbolic"),
     ("Models", "yaad-models-symbolic"),
     ("Privacy", "yaad-lock-symbolic"),
+    ("Advanced", "yaad-size-symbolic"),
 ];
 const MODELS: usize = 2;
 
 /// What people type for a setting that has another name.
-const ALSO: [(&str, &str); 8] = [
+const ALSO: [(&str, &str); 9] = [
     ("Check for Updates Automatically", "internet online network version"),
     ("Style", "dark mode light theme appearance colour color"),
     ("Watch for New Photos", "import folder"),
@@ -422,6 +423,7 @@ const ALSO: [(&str, &str); 8] = [
     ("What Yaad Has Learned", "data privacy delete"),
     ("Things", "tags labels"),
     ("Add a Model", "install"),
+    ("Automatic", "power speed performance processor cores memory slow fast"),
 ];
 
 struct Prefs {
@@ -457,7 +459,8 @@ impl Prefs {
             0 => fill_general(&self.ui, page),
             1 => fill_smart(&self.ui, page, &go),
             MODELS => fill_models(&self.ui, page, job, &go),
-            _ => group(page, "Internet").append(&crate::updates::auto_row(&self.ui)),
+            3 => group(page, "Internet").append(&crate::updates::auto_row(&self.ui)),
+            _ => fill_advanced(&self.ui, page),
         }
     }
 
@@ -775,6 +778,52 @@ fn fill_smart(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
         "Deletes tags, captions and text, and turns the models off. Your photos stay.",
         Some(forget.upcast_ref()),
     ));
+}
+
+// ---------------------------------------------------------- advanced
+
+/// How hard the models may work: Yaad's choice for this computer, or a person's.
+fn fill_advanced(ui: &Rc<Ui>, page: &gtk::Box) {
+    use yaad_choose::{Computer, Level};
+    let c = Computer::here();
+    let own = Level::of(&c);
+    let uses = |l: Level| match l.threads(&c) {
+        1 => "1 processor core".to_owned(),
+        n => format!("{n} processor cores"),
+    };
+    let gb = (c.memory as f64 / f64::from(1 << 30)).round();
+    let chose = if own == Level::Off { "Light".to_owned() } else { format!("{own:?}") };
+    let choices = [
+        ("auto", "Automatic", format!("Yaad chose {chose} for this computer: {} cores, {gb} GB of memory", c.hands)),
+        ("light", "Light", format!("For 8 GB of memory or less. Uses {}.", uses(Level::Light))),
+        ("standard", "Standard", format!("For most computers. Uses {}.", uses(Level::Standard))),
+        ("best", "Best", format!("For a strong computer. Uses {}.", uses(Level::Best))),
+    ];
+    let list = group(page, "Power for Models");
+    let now = ui.settings.borrow().power.clone();
+    let now = if choices.iter().any(|c| c.0 == now) { now } else { "auto".into() };
+    let mut first: Option<gtk::CheckButton> = None;
+    for (key, name, about) in choices {
+        let radio = gtk::CheckButton::builder().active(now == key).css_classes(["choice"]).build();
+        radio.set_group(first.as_ref());
+        first.get_or_insert(radio.clone());
+        radio.update_property(&[gtk::accessible::Property::Label(name)]);
+        let me = ui.clone();
+        radio.connect_toggled(move |r| {
+            if r.is_active() {
+                me.settings.borrow_mut().power = key.into();
+                me.settings.borrow().save();
+                me.send_models();
+            }
+        });
+        list.append(&row(name, &about, Some(radio.upcast_ref())));
+    }
+    let note = words("This is for the ONNX models that you add. A model that is a program decides for itself.", "sub");
+    note.set_margin_start(16);
+    note.set_margin_end(16);
+    if let Some(b) = list.parent().and_downcast::<gtk::Box>() {
+        b.append(&note);
+    }
 }
 
 // ------------------------------------------------------------ models

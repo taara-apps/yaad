@@ -3728,6 +3728,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "yaad-choose",
  "yaad-layout",
  "yaad-library",
  "yaad-models",
@@ -3740,9 +3741,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "yaad-choose"
+version = "0.1.0-alpha.1"
+
+[[package]]
 name = "yaad-cli"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "yaad-choose",
  "yaad-faces",
  "yaad-layout",
  "yaad-models",

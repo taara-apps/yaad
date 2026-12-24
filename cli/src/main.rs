@@ -18,6 +18,7 @@ const HELP: &str = "Yaad's bricks, one at a time.
   yaad-brick faces YUNET NET LIMIT PHOTO…   who is in them; NET is AuraFace, or SFace
                                     if its file is called so, and LIMIT how
                                     alike two faces must be, 0 to 1
+  yaad-brick computer               which models suit this computer
   yaad-brick update                 is there a newer Yaad? (asks github.com)
 ";
 
@@ -101,6 +102,11 @@ fn run(args: &[&str]) -> Result<(), String> {
             Some(r) => println!("{}\t{}\n{}", r.version, r.date, r.news.join("\n")),
             None => println!("{} is the newest version", env!("CARGO_PKG_VERSION")),
         },
+        ["computer"] => {
+            let c = yaad_choose::Computer::here();
+            let level = yaad_choose::Level::of(&c);
+            println!("{level:?}, {} threads\n{c:?}", level.threads(&c));
+        }
         ["model", "check", folder] => {
             let p = pack(folder)?;
             println!("{} ({})\ndoes\t{:?}\nprogram\t{}", p.name, p.id, p.does, p.is_program());
@@ -109,7 +115,7 @@ fn run(args: &[&str]) -> Result<(), String> {
             faces(yunet, net, limit.parse().map_err(|_| "LIMIT is a number, such as 0.4")?, photos)?;
         }
         ["model", "try", folder, photo] => {
-            let mut s = yaad_models::Session::open(&pack(folder)?)?;
+            let mut s = yaad_models::Session::open(&pack(folder)?, threads())?;
             // The model gets what the app would give it.
             let small = std::env::temp_dir().join(format!("yaad-brick-{}.jpg", std::process::id()));
             yaad_thumb::save(&make(photo, 1600)?, &small)?;
@@ -128,7 +134,7 @@ fn run(args: &[&str]) -> Result<(), String> {
 /// Prints a line for each face: the person's number, the photo, where it is.
 fn faces(yunet: &str, net: &str, limit: f32, photos: &[&str]) -> Result<(), String> {
     use yaad_faces::{Known, Picture, Sheet};
-    let mut find = yaad_models::Net::open(Path::new(yunet))?;
+    let mut find = yaad_models::Net::open(Path::new(yunet), threads())?;
     let mut found = Vec::new();
     for (n, photo) in photos.iter().enumerate() {
         let img = match make(photo, 1280) {
@@ -153,7 +159,7 @@ fn faces(yunet: &str, net: &str, limit: f32, photos: &[&str]) -> Result<(), Stri
     }
     drop(find);
     let kind = if net.contains("sface") { yaad_faces::Kind::SFace } else { yaad_faces::Kind::AuraFace };
-    let mut net = yaad_models::Net::open(Path::new(net))?;
+    let mut net = yaad_models::Net::open(Path::new(net), threads())?;
     let mut numbers = Vec::new();
     for (_, cut, _) in &found {
         let out = net.run([1, 3, yaad_faces::CUT, yaad_faces::CUT], kind.numbers(cut))?;
@@ -165,6 +171,11 @@ fn faces(yunet: &str, net: &str, limit: f32, photos: &[&str]) -> Result<(), Stri
         println!("{who}\t{}\t{:.0} × {:.0} at {:.0}, {:.0}\t{:.2}", photos[*n], f.width, f.height, f.x, f.y, f.sure);
     }
     Ok(())
+}
+
+fn threads() -> usize {
+    let c = yaad_choose::Computer::here();
+    yaad_choose::Level::of(&c).threads(&c)
 }
 
 fn pack(folder: &str) -> Result<yaad_models::Pack, String> {
