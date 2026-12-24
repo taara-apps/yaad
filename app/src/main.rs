@@ -4,7 +4,6 @@
 mod dialogs;
 mod grid;
 mod look;
-mod rows;
 mod settings;
 mod state;
 mod thumbs;

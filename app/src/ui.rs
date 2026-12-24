@@ -1,7 +1,8 @@
 //! The window: the ways around, the bar on top, and what each page shows.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -10,13 +11,14 @@ use gtk::{gio, glib};
 use yaad_library::Library;
 
 use crate::grid::{Cover, Did, Goal, Grid, Line, Tile, words};
-use crate::rows;
 use crate::settings::Settings;
 use crate::state::{Group, Item, MONTHS, Page, State, photos};
 use crate::thumbs::Thumbs;
 use crate::viewer::Viewer;
 use crate::work::{Event, Work};
 use crate::wrap::Wrap;
+
+type Placed = HashMap<u64, Rc<Vec<yaad_layout::Band>>>;
 
 /// How much room there is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,6 +96,11 @@ pub struct Ui {
     pub learning: RefCell<String>,
     pub learned: RefCell<Vec<Listener>>,
     redraw: Cell<bool>,
+    /// The width has changed, and how long the page took the last time.
+    narrowed: Cell<bool>,
+    slow: Cell<std::time::Duration>,
+    /// Where the photos of each part go, for this width.
+    placed: RefCell<(i32, Placed)>,
     /// Search for these words as they are.
     exact: Cell<bool>,
     /// The page is new: start at its top.
@@ -316,6 +323,9 @@ impl Ui {
             learning: RefCell::default(),
             learned: RefCell::default(),
             redraw: false.into(),
+            narrowed: Cell::default(),
+            slow: Cell::default(),
+            placed: RefCell::default(),
             exact: false.into(),
             fresh: false.into(),
             open: RefCell::default(),
@@ -329,7 +339,7 @@ impl Ui {
         let me = ui.clone();
         ruler.connect_resize(move |_, w, _| {
             if me.width.replace(w) != w {
-                me.later();
+                me.resized();
             }
         });
         let me = ui.clone();
@@ -868,6 +878,37 @@ impl Ui {
         }
     }
 
+    /// The page has a new width. Only what it shows moves, and if that takes
+    /// long, it waits until the window holds still.
+    fn resized(self: &Rc<Self>) {
+        let first = !self.narrowed.replace(true);
+        if self.redraw.get() {
+            return;
+        }
+        let me = self.clone();
+        let place = move || {
+            if me.narrowed.replace(false) && !me.redraw.get() {
+                let start = std::time::Instant::now();
+                me.content();
+                me.show_picked();
+                me.slow.set(start.elapsed());
+            }
+        };
+        if self.slow.get().as_millis() < 15 {
+            if first {
+                glib::idle_add_local_once(place);
+            }
+        } else {
+            let me = self.clone();
+            let width = self.width.get();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(120), move || {
+                if me.width.get() == width {
+                    place();
+                }
+            });
+        }
+    }
+
     fn can_select(&self) -> bool {
         let page = self.page.borrow();
         let grid = match *page {
@@ -905,6 +946,7 @@ impl Ui {
 
     fn draw(self: &Rc<Self>) {
         self.redraw.set(false);
+        self.narrowed.set(false);
         // An album can go away under the page that shows it.
         let gone = matches!(*self.page.borrow(), Page::Album(a) if self.state.borrow().album(a).is_none());
         if gone {
@@ -1573,43 +1615,61 @@ impl Ui {
         let state = self.state.borrow();
         let photos_page = *self.page.borrow() == Page::Photos;
         let phone = self.room.get() == Room::Phone;
-        let gap = if phone { 2 } else { 4 };
-        let fitted = if phone {
-            let side = (width - 2 * gap) / 3;
-            rows::columns(items.len(), 3, side, side)
+        let gap = if phone { 3 } else { 4 };
+        let tall = if phone {
+            // Two or three beside each other.
+            f64::from(width) * 0.32
         } else {
-            let shapes: Vec<f64> = items.iter().map(|i| i.shape).collect();
-            rows::justify(&shapes, width, self.settings.borrow().row * if self.space.get() == Space::Large { 1.35 } else { 1.0 }, gap)
+            self.settings.borrow().row * if self.space.get() == Space::Large { 1.35 } else { 1.0 }
         };
+        // Among favourites, or in one's search, all are worth the same.
+        let mixed = !matches!(*self.page.borrow(), Page::Favourites | Page::Search);
+        let photos: Vec<_> =
+            items.iter().map(|i| yaad_layout::Photo { shape: i.shape, large: mixed && i.photo.favourite }).collect();
         let why = chips
             .iter()
             .map(|c| if c.kind == yaad_query::Kind::Word { format!("Text: {}", c.value) } else { c.value.clone() })
             .collect::<Vec<_>>()
             .join(", ");
-        for r in fitted {
-            let tiles = items[r.items]
+        let (why, nothing): (Rc<str>, Rc<str>) = (why.into(), "".into());
+        for band in self.placed(&photos, width, tall, gap).iter() {
+            let tiles = band
+                .places
                 .iter()
-                .zip(r.widths)
-                .map(|(i, width)| Tile {
-                    id: i.id(),
-                    key: i.key.clone(),
-                    says: i.says(),
-                    width,
-                    favourite: i.photo.favourite,
+                .map(|p| (&items[p.item], p))
+                .map(|(i, p)| Tile {
+                    item: i.clone(),
+                    x: p.x,
+                    y: p.y,
+                    width: p.width,
+                    height: p.height,
                     stack: if photos_page { state.stacks.get(&i.id()).copied().unwrap_or(0) } else { 0 },
-                    why: if phone { String::new() } else { why.clone() },
+                    why: if phone { nothing.clone() } else { why.clone() },
                 })
                 .collect();
-            lines.push(Line::Photos { tiles, height: r.height, gap });
+            lines.push(Line::Photos { tiles, height: band.height, gap });
         }
+    }
+
+    /// Works out where photos go only when they, or the width, have changed.
+    fn placed(&self, photos: &[yaad_layout::Photo], width: i32, tall: f64, gap: i32) -> Rc<Vec<yaad_layout::Band>> {
+        let mut hash = DefaultHasher::new();
+        (tall.to_bits(), gap).hash(&mut hash);
+        photos.iter().for_each(|p| (p.shape.to_bits(), p.large).hash(&mut hash));
+        let mut placed = self.placed.borrow_mut();
+        if placed.0 != width {
+            *placed = (width, HashMap::new());
+        }
+        let bands = || Rc::new(yaad_layout::wall(photos, width, tall, gap));
+        placed.1.entry(hash.finish()).or_insert_with(bands).clone()
     }
 
     fn covers(&self, lines: &mut Vec<Line>, covers: Vec<Cover>, width: i32, least: i32, shape: f64) {
         let across = if self.room.get() == Room::Phone { 2 } else { ((width + 24) / (least + 24)).max(1) };
         let w = (width - 24 * (across - 1)) / across;
         let height = (f64::from(w) * shape) as i32;
-        for r in rows::columns(covers.len(), across as usize, w, height) {
-            lines.push(Line::Covers { covers: covers[r.items].to_vec(), width: w, height });
+        for r in yaad_layout::columns(covers.len(), across as usize) {
+            lines.push(Line::Covers { covers: covers[r].to_vec(), width: w, height });
         }
     }
 

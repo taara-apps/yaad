@@ -1,5 +1,5 @@
 //! The wall of photos: a list whose rows are headings, photos side by side,
-//! or covers. Only the rows on screen exist, so size doesn't matter.
+//! or covers. A line of photos can hold two rows of them. Only the rows on screen exist, so size doesn't matter.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -9,19 +9,32 @@ use gtk::glib::BoxedAnyObject;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
+use crate::state::Item;
 use crate::thumbs::{Key, Slot, Thumbs};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub struct Tile {
-    pub id: i64,
-    pub key: Key,
-    pub says: String,
+    pub item: Rc<Item>,
+    pub x: i32,
+    pub y: i32,
     pub width: i32,
-    pub favourite: bool,
+    pub height: i32,
     /// How many photos of this moment there are, if more than one.
     pub stack: usize,
     /// Why a search found it.
-    pub why: String,
+    pub why: Rc<str>,
+}
+
+/// Looks the same. The library may have been read again since.
+impl PartialEq for Tile {
+    fn eq(&self, b: &Tile) -> bool {
+        let same = |a: &Item, b: &Item| {
+            (a.id(), &a.key, a.photo.favourite, &a.caption) == (b.id(), &b.key, b.photo.favourite, &b.caption)
+        };
+        (self.x, self.y, self.width, self.height, self.stack) == (b.x, b.y, b.width, b.height, b.stack)
+            && self.why == b.why
+            && (Rc::ptr_eq(&self.item, &b.item) || same(&self.item, &b.item))
+    }
 }
 
 /// Where a cover leads.
@@ -44,7 +57,7 @@ pub struct Cover {
     pub goal: Goal,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Line {
     Heading { title: String, sub: String, month: Option<(i32, u32)> },
     /// The name of an album group, and a way to change it.
@@ -68,6 +81,19 @@ struct Shown {
     check: gtk::Image,
 }
 
+struct Picture {
+    slot: Slot,
+    key: Key,
+    side: i32,
+}
+
+struct Built {
+    item: gtk::ListItem,
+    line: gtk::Widget,
+    pictures: Vec<Picture>,
+    near: bool,
+}
+
 pub struct Grid {
     pub view: gtk::ListView,
     pub scroll: gtk::ScrolledWindow,
@@ -75,6 +101,11 @@ pub struct Grid {
     lines: RefCell<Vec<Line>>,
     side: Cell<i32>,
     thumbs: Rc<Thumbs>,
+    /// The lines that exist right now, and the pictures in them.
+    built: RefCell<Vec<Built>>,
+    /// Pictures of the line that is being built.
+    fresh: RefCell<Vec<Picture>>,
+    looking: Cell<bool>,
     did: Box<dyn Fn(Did)>,
     /// Which photos are ticked, while selecting.
     picked: RefCell<Option<std::collections::BTreeSet<i64>>>,
@@ -104,6 +135,9 @@ impl Grid {
             lines: RefCell::default(),
             side: Cell::new(48),
             thumbs,
+            built: RefCell::default(),
+            fresh: RefCell::default(),
+            looking: Cell::default(),
             did: Box::new(did),
             picked: RefCell::default(),
             shown: RefCell::default(),
@@ -122,27 +156,81 @@ impl Grid {
         let weak = Rc::downgrade(&me);
         factory.connect_bind(move |_, o| {
             let (Some(me), (li, Some(line))) = (weak.upgrade(), line(o)) else { return };
-            li.set_child(Some(&me.build(&line)));
+            let line = me.build(&line);
+            li.set_child(Some(&line));
+            let pictures = me.fresh.take();
+            if !pictures.is_empty() {
+                me.built.borrow_mut().push(Built { item: li, line, pictures, near: false });
+                me.look();
+            }
         });
         let weak = Rc::downgrade(&me);
         factory.connect_unbind(move |_, o| {
             let (li, l) = line(o);
             let child = li.child();
+            if let Some(me) = weak.upgrade() {
+                me.built.borrow_mut().retain(|b| Some(&b.line) != child.as_ref());
+            }
             if let (Some(me), Some(Line::Photos { tiles, .. })) = (weak.upgrade(), l) {
                 let mut shown = me.shown.borrow_mut();
                 for t in tiles {
                     // The same photo may already be on its new row.
-                    let mine = shown.get(&t.id).is_some_and(|s| {
+                    let mine = shown.get(&t.item.id()).is_some_and(|s| {
                         child.as_ref().is_some_and(|c| s.button.is_ancestor(c))
                     });
                     if mine {
-                        shown.remove(&t.id);
+                        shown.remove(&t.item.id());
                     }
                 }
             }
             li.set_child(gtk::Widget::NONE);
         });
+        let weak = Rc::downgrade(&me);
+        me.scroll.vadjustment().connect_value_changed(move |_| {
+            if let Some(me) = weak.upgrade() {
+                me.look();
+            }
+        });
         me
+    }
+
+    /// The list keeps many more lines than fit on the screen. Only those near
+    /// it get their pictures, and lose them again when they are far away.
+    fn look(self: &Rc<Self>) {
+        if self.looking.replace(true) {
+            return;
+        }
+        let (me, wait) = (self.clone(), Cell::new(true));
+        // New lines have a place only after the next frame.
+        self.view.add_tick_callback(move |_, _| {
+            if wait.replace(false) {
+                return glib::ControlFlow::Continue;
+            }
+            me.looking.set(false);
+            let mut built = me.built.borrow_mut();
+            // Lines out of sight have no place of their own, only a number.
+            let seen: Vec<u32> = built.iter().filter(|b| b.line.is_mapped()).map(|b| b.item.position()).collect();
+            let (Some(first), Some(last)) = (seen.iter().min(), seen.iter().max()) else {
+                return glib::ControlFlow::Break;
+            };
+            let screen = last - first + 2;
+            for b in built.iter_mut() {
+                let at = b.item.position();
+                let away = first.saturating_sub(at).max(at.saturating_sub(*last));
+                if !b.near && away <= screen {
+                    b.near = true;
+                    b.pictures.iter().for_each(|p| me.thumbs.show(&p.slot, &p.key, p.side));
+                } else if b.near && away > screen * 2 {
+                    b.near = false;
+                    b.pictures.iter().for_each(|p| me.thumbs.hide(&p.slot));
+                }
+            }
+            // The last wish comes first: those in sight.
+            for b in built.iter().filter(|b| b.near && b.line.is_mapped()) {
+                b.pictures.iter().for_each(|p| me.thumbs.hurry(&p.slot, &p.key, p.side));
+            }
+            glib::ControlFlow::Break
+        });
     }
 
     /// Show these lines, this far from the sides. Those that stay the same
@@ -247,10 +335,10 @@ impl Grid {
                 b.upcast()
             }
             Line::Photos { tiles, height, gap } => {
-                let b = page(gtk::Orientation::Horizontal, *gap);
-                b.set_margin_bottom(*gap);
+                let b = gtk::Fixed::builder().margin_start(side).margin_end(side).margin_bottom(*gap).build();
+                b.set_height_request(*height);
                 for t in tiles {
-                    b.append(&self.tile(t, *height));
+                    b.put(&self.tile(t), f64::from(t.x), f64::from(t.y));
                 }
                 b.upcast()
             }
@@ -292,7 +380,8 @@ impl Grid {
     fn picture(&self, key: Option<&Key>, width: i32, height: i32) -> gtk::Overlay {
         let slot = Slot::new(gtk::ContentFit::Cover);
         if let Some(key) = key {
-            self.thumbs.show(&slot, key);
+            let side = width.max(height) * self.view.scale_factor();
+            self.fresh.borrow_mut().push(Picture { slot: slot.clone(), key: key.clone(), side });
         }
         let size = gtk::Box::builder().width_request(width).height_request(height).build();
         let o = gtk::Overlay::builder().child(&size).overflow(gtk::Overflow::Hidden).build();
@@ -300,8 +389,8 @@ impl Grid {
         o
     }
 
-    fn tile(self: &Rc<Self>, t: &Tile, height: i32) -> gtk::Button {
-        let o = self.picture(Some(&t.key), t.width, height);
+    fn tile(self: &Rc<Self>, t: &Tile) -> gtk::Button {
+        let o = self.picture(Some(&t.item.key), t.width, t.height);
         let badge = |w: &gtk::Widget, h, v| {
             w.set_halign(h);
             w.set_valign(v);
@@ -314,12 +403,12 @@ impl Grid {
             b.append(&gtk::Label::new(Some(&t.stack.to_string())));
             badge(b.upcast_ref(), gtk::Align::End, gtk::Align::Start);
         }
-        if t.favourite {
+        if t.item.photo.favourite {
             let i = gtk::Image::builder().icon_name("yaad-heart-full-symbolic").css_classes(["loved"]).build();
             badge(i.upcast_ref(), gtk::Align::End, gtk::Align::End);
         }
         if !t.why.is_empty() {
-            let l = gtk::Label::builder().label(&t.why).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["badge"]).build();
+            let l = gtk::Label::builder().label(&*t.why).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["badge"]).build();
             badge(l.upcast_ref(), gtk::Align::Start, gtk::Align::End);
         }
         let ring = gtk::Box::builder().css_classes(["ring"]).build();
@@ -328,12 +417,12 @@ impl Grid {
         badge(check.upcast_ref(), gtk::Align::Start, gtk::Align::Start);
 
         let button = gtk::Button::builder().child(&o).css_classes(["tile"]).build();
-        button.update_property(&[gtk::accessible::Property::Label(&t.says)]);
-        let (me, id) = (self.clone(), t.id);
+        button.update_property(&[gtk::accessible::Property::Label(&t.item.says())]);
+        let (me, id) = (self.clone(), t.item.id());
         button.connect_clicked(move |_| (me.did)(Did::Photo(id)));
         let s = Shown { button: button.clone(), check };
-        self.mark(t.id, &s);
-        self.shown.borrow_mut().insert(t.id, s);
+        self.mark(id, &s);
+        self.shown.borrow_mut().insert(id, s);
         button
     }
 
