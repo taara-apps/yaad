@@ -61,7 +61,11 @@ pub struct Facts<'a> {
     pub words: &'a str,
 }
 
-const TYPES: [&str; 1] = ["RAW"];
+const TYPES: [(&str, &[&str]); 3] = [
+    ("Live Photos", &["live photos", "live photo", "live"]),
+    ("Videos", &["videos", "video", "movies", "movie", "clips", "clip"]),
+    ("RAW", &["raw"]),
+];
 
 const MONTHS: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September",
@@ -202,7 +206,8 @@ pub fn mend(text: &str, names: &Names, known: &std::collections::HashSet<String>
         [&names.people, &names.places, &names.things].into_iter().flatten().flat_map(|n| split(n)).collect();
     let mut own: Vec<&str> = named.iter().map(String::as_str).collect();
     own.extend(THINGS.iter().flat_map(|t| t.1).chain(SEASONS.iter().flat_map(|s| s.1)).copied());
-    let low: Vec<String> = MONTHS.iter().chain(&COLOURS).chain(&TYPES).map(|w| w.to_lowercase()).collect();
+    own.extend(TYPES.iter().flat_map(|t| t.1).filter(|w| !w.contains(' ')).copied());
+    let low: Vec<String> = MONTHS.iter().chain(&COLOURS).map(|w| w.to_lowercase()).collect();
     own.extend(low.iter().map(String::as_str));
     // In order, so that the same search always finds the same.
     let mut said: Vec<&str> = known.iter().map(String::as_str).collect();
@@ -282,8 +287,8 @@ pub fn read(text: &str, names: &Names) -> Vec<Chip> {
             }
         }
     }
-    for t in TYPES {
-        take(Kind::Type, t, t);
+    for (name, words) in TYPES {
+        words.iter().for_each(|w| take(Kind::Type, name, w));
     }
     for (name, other, _) in SEASONS {
         other.iter().for_each(|w| take(Kind::Time, name, w));
@@ -585,5 +590,15 @@ mod tests {
         assert_eq!(of("something yellow"), None, "colours are known already");
         assert_eq!(of("Bruno 2025"), None);
         assert_eq!(of("IMG_2034 beach"), None, "that is the name of a file");
+    }
+
+    #[test]
+    fn videos_are_a_type() {
+        let names = Names::default();
+        let type_of = |q: &str| read(q, &names).iter().find(|c| c.kind == Kind::Type).map(|c| c.value.clone());
+        assert_eq!(["videos at night", "movie", "live photos", "raw"].map(|q| type_of(q).unwrap_or_default()), ["Videos", "Videos", "Live Photos", "RAW"]);
+        let chip = &read("videos", &names)[0];
+        assert!(matches(chip, &Facts { types: &["Videos"], ..Facts::default() }));
+        assert!(!matches(chip, &Facts { types: &["Live Photos"], ..Facts::default() }));
     }
 }
