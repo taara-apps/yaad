@@ -1220,6 +1220,20 @@ impl Ui {
                 let me = self.clone();
                 make("New Group", "yaad-album-symbolic").connect_clicked(move |_| crate::dialogs::new_group(&me));
             }
+            Page::Trash => {
+                let ids: Vec<i64> = self.shown().iter().map(|i| i.id()).collect();
+                if ids.is_empty() {
+                    return;
+                }
+                let all = gtk::Button::builder().label("Restore All").build();
+                let me = self.clone();
+                all.connect_clicked(move |_| {
+                    if me.change(|l| l.set_trashed(&ids, None)) {
+                        me.say(&format!("{} restored", photos(ids.len())), None::<fn(&Rc<Ui>)>);
+                    }
+                });
+                bar.add(&all);
+            }
             _ => return,
         }
         self.above.append(&bar);
