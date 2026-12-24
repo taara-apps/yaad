@@ -229,7 +229,7 @@ pub fn add_to_album(ui: &Rc<Ui>, ids: Vec<i64>) {
             let b = gtk::Box::builder().spacing(12).margin_top(8).margin_bottom(8).build();
             let face = Slot::new(gtk::ContentFit::Cover);
             if let Some(i) = inside.first() {
-                me.thumbs.show(&face, &i.key, 0);
+                me.thumbs.show(&face, &i.key, (0, 0));
             }
             let size = gtk::Box::builder().width_request(36).height_request(36).build();
             let o = gtk::Overlay::builder().child(&size).overflow(gtk::Overflow::Hidden).css_classes(["face"]).build();

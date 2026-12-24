@@ -2,11 +2,13 @@
 //! (bricks/) together; docs/bricks.md says which does what.
 
 mod dialogs;
+mod gentle;
 mod grid;
 mod look;
 mod settings;
 mod state;
 mod thumbs;
+mod times;
 mod ui;
 mod updates;
 mod viewer;
@@ -22,6 +24,7 @@ use gtk::glib;
 pub const APP_ID: &str = "io.github.taara_apps.Yaad";
 
 fn main() -> glib::ExitCode {
+    gentle::start();
     glib::set_application_name("Yaad");
     let app = adw::Application::builder().application_id(APP_ID).build();
     let ui: Rc<RefCell<Option<Rc<ui::Ui>>>> = Rc::default();
@@ -37,6 +40,7 @@ fn main() -> glib::ExitCode {
         }
         match ui::Ui::new(app) {
             Ok(ui) => {
+                times::frames(&ui.window);
                 ui.window.present();
                 updates::watch(&ui);
                 open.replace(Some(ui));

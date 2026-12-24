@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use notify::Watcher;
 use yaad_library::{Library, New};
 use yaad_models::{Pack, Session};
+
+use crate::gentle;
 
 pub enum Event {
     /// The library is different now.
@@ -58,7 +60,8 @@ impl Work {
         {
             let (db, tell, touch, learn) = (db.clone(), tell.clone(), files.clone(), learn.clone());
             std::thread::spawn(move || {
-                match Library::open(&db) {
+                gentle::background();
+                match Library::open(&db).and_then(|l| l.in_a_hurry().map(|()| l)) {
                     Ok(lib) => keep_up(lib, &orders, touch, &learn, &tell),
                     Err(e) => drop(say(&tell, Event::Folder(e.to_string()))),
                 }
@@ -66,7 +69,8 @@ impl Work {
         }
         let stopped = stop.clone();
         let learner = std::thread::spawn(move || {
-            if let Ok(lib) = Library::open(&db) {
+            gentle::background();
+            if let Ok(lib) = Library::open(&db).and_then(|l| l.in_a_hurry().map(|()| l)) {
                 Learner { lib, tell, stop: stopped, photo: cache.join("for-models.jpg") }.run(&lessons);
             }
         });
@@ -79,6 +83,12 @@ impl Work {
 
     pub fn models(&self, on: Vec<Pack>, plugged: bool) {
         self.order(Learn::Models(on, plugged));
+    }
+
+    /// The system saves power, or no longer does.
+    pub fn rest(&self, on: bool) {
+        gentle::rest(on);
+        let _ = self.learn.send(Learn::Wake);
     }
 
     pub fn forget(&self, model: Option<&str>) {
@@ -223,17 +233,35 @@ fn look(lib: &mut Library, tell: &async_channel::Sender<Event>) -> Result<(), St
         .collect();
     let side = yaad_tidy::SIDE as u32;
     let mut told = Instant::now();
-    for p in &new {
-        // A file that can't be decoded is tried again next time.
-        let Ok(img) = yaad_thumb::make(Path::new(&p.file.path), 512) else { continue };
-        if let Some(l) = yaad_tidy::look(&yaad_thumb::sample(&img, side, side)) {
-            lib.set_look(p.id, l.hash, l.sharpness, &l.colours).map_err(|e| e.to_string())?;
+    // Half of the processor stays free for everything else.
+    let hands = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
+    let next = AtomicUsize::new(0);
+    let (send, seen) = std::sync::mpsc::sync_channel(64);
+    std::thread::scope(|s| {
+        for _ in 0..hands {
+            let (send, next, new) = (send.clone(), &next, &new);
+            s.spawn(move || {
+                while let Some(p) = new.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    gentle::wait();
+                    // A file that can't be decoded is tried again next time.
+                    let Ok(img) = yaad_thumb::make(Path::new(&p.file.path), 512) else { continue };
+                    let look = yaad_tidy::look(&yaad_thumb::sample(&img, side, side));
+                    if look.is_some_and(|l| send.send((p.id, l)).is_err()) {
+                        return;
+                    }
+                }
+            });
         }
-        if told.elapsed() > Duration::from_secs(5) {
-            say(tell, Event::Changed);
-            told = Instant::now();
+        drop(send);
+        for (id, l) in seen {
+            lib.set_look(id, l.hash, l.sharpness, &l.colours).map_err(|e| e.to_string())?;
+            if told.elapsed() > Duration::from_secs(5) {
+                say(tell, Event::Changed);
+                told = Instant::now();
+            }
         }
-    }
+        Ok::<(), String>(())
+    })?;
     if !new.is_empty() {
         say(tell, Event::Changed);
     }
@@ -279,7 +307,7 @@ impl Learner {
                 }
                 next = orders.try_recv().ok();
             }
-            waiting = plugged && !models.is_empty() && !on_mains();
+            waiting = !models.is_empty() && later(plugged);
             if waiting {
                 continue;
             }
@@ -292,7 +320,7 @@ impl Learner {
                 }
                 say(&self.tell, Event::Learning { model: m.name.clone(), left: 0 });
             }
-            waiting = plugged && !models.is_empty() && !on_mains();
+            waiting = !models.is_empty() && later(plugged);
         }
     }
 
@@ -303,7 +331,7 @@ impl Learner {
         let mut failed = 0;
         let mut told = Instant::now();
         for (n, (id, path, _)) in new.iter().enumerate() {
-            if self.stop.load(Ordering::Relaxed) || (plugged && !on_mains()) {
+            if self.stop.load(Ordering::Relaxed) || later(plugged) {
                 break;
             }
             if n == 0 || told.elapsed() > Duration::from_secs(3) {
@@ -351,6 +379,11 @@ impl Learner {
         }
         Ok(())
     }
+}
+
+/// Is this a bad time for the models?
+fn later(plugged: bool) -> bool {
+    gentle::resting() || (plugged && !on_mains())
 }
 
 /// Is the charger in? A computer without a battery is always plugged in.

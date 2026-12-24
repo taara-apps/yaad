@@ -10,7 +10,7 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 
 use crate::state::Item;
-use crate::thumbs::{Key, Slot, Thumbs};
+use crate::thumbs::{Key, Size, Slot, Thumbs};
 
 #[derive(Clone)]
 pub struct Tile {
@@ -84,7 +84,7 @@ struct Shown {
 struct Picture {
     slot: Slot,
     key: Key,
-    side: i32,
+    size: Size,
 }
 
 struct Built {
@@ -106,6 +106,7 @@ pub struct Grid {
     /// Pictures of the line that is being built.
     fresh: RefCell<Vec<Picture>>,
     looking: Cell<bool>,
+    hidden: Cell<bool>,
     did: Box<dyn Fn(Did)>,
     /// Which photos are ticked, while selecting.
     picked: RefCell<Option<std::collections::BTreeSet<i64>>>,
@@ -138,6 +139,7 @@ impl Grid {
             built: RefCell::default(),
             fresh: RefCell::default(),
             looking: Cell::default(),
+            hidden: Cell::default(),
             did: Box::new(did),
             picked: RefCell::default(),
             shown: RefCell::default(),
@@ -194,10 +196,24 @@ impl Grid {
         me
     }
 
+    /// While nobody sees the window, no picture stays in memory.
+    pub fn hide(self: &Rc<Self>, on: bool) {
+        self.hidden.set(on);
+        if on {
+            for b in self.built.borrow_mut().iter_mut().filter(|b| b.near) {
+                b.near = false;
+                b.pictures.iter().for_each(|p| self.thumbs.hide(&p.slot));
+            }
+            self.thumbs.forget();
+        } else {
+            self.look();
+        }
+    }
+
     /// The list keeps many more lines than fit on the screen. Only those near
     /// it get their pictures, and lose them again when they are far away.
     fn look(self: &Rc<Self>) {
-        if self.looking.replace(true) {
+        if self.hidden.get() || self.looking.replace(true) {
             return;
         }
         let (me, wait) = (self.clone(), Cell::new(true));
@@ -219,7 +235,7 @@ impl Grid {
                 let away = first.saturating_sub(at).max(at.saturating_sub(*last));
                 if !b.near && away <= screen {
                     b.near = true;
-                    b.pictures.iter().for_each(|p| me.thumbs.show(&p.slot, &p.key, p.side));
+                    b.pictures.iter().for_each(|p| me.thumbs.show(&p.slot, &p.key, p.size));
                 } else if b.near && away > screen * 2 {
                     b.near = false;
                     b.pictures.iter().for_each(|p| me.thumbs.hide(&p.slot));
@@ -227,7 +243,7 @@ impl Grid {
             }
             // The last wish comes first: those in sight.
             for b in built.iter().filter(|b| b.near && b.line.is_mapped()) {
-                b.pictures.iter().for_each(|p| me.thumbs.hurry(&p.slot, &p.key, p.side));
+                b.pictures.iter().for_each(|p| me.thumbs.hurry(&p.slot, &p.key, p.size));
             }
             glib::ControlFlow::Break
         });
@@ -380,8 +396,9 @@ impl Grid {
     fn picture(&self, key: Option<&Key>, width: i32, height: i32) -> gtk::Overlay {
         let slot = Slot::new(gtk::ContentFit::Cover);
         if let Some(key) = key {
-            let side = width.max(height) * self.view.scale_factor();
-            self.fresh.borrow_mut().push(Picture { slot: slot.clone(), key: key.clone(), side });
+            let pixels = |points: i32| (points * self.view.scale_factor()).max(1) as u32;
+            let size = (pixels(width), pixels(height));
+            self.fresh.borrow_mut().push(Picture { slot: slot.clone(), key: key.clone(), size });
         }
         let size = gtk::Box::builder().width_request(width).height_request(height).build();
         let o = gtk::Overlay::builder().child(&size).overflow(gtk::Overflow::Hidden).build();

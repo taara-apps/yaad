@@ -18,6 +18,13 @@ use crate::viewer::Viewer;
 use crate::work::{Event, Work};
 use crate::wrap::Wrap;
 
+/// What is on the page, while it is drawn.
+#[derive(Default)]
+struct Asked {
+    asked: std::cell::OnceCell<String>,
+    shown: std::cell::OnceCell<Rc<Vec<Rc<Item>>>>,
+}
+
 type Placed = HashMap<u64, Rc<Vec<yaad_layout::Band>>>;
 
 /// How much room there is.
@@ -95,7 +102,10 @@ pub struct Ui {
     /// What the models are doing, for Preferences.
     pub learning: RefCell<String>,
     pub learned: RefCell<Vec<Listener>>,
+    memory: gio::MemoryMonitor,
+    power: gio::PowerProfileMonitor,
     redraw: Cell<bool>,
+    drawing: RefCell<Option<Asked>>,
     /// The width has changed, and how long the page took the last time.
     narrowed: Cell<bool>,
     slow: Cell<std::time::Duration>,
@@ -322,7 +332,10 @@ impl Ui {
             trouble: RefCell::default(),
             learning: RefCell::default(),
             learned: RefCell::default(),
+            memory: gio::MemoryMonitor::dup_default(),
+            power: gio::PowerProfileMonitor::get_default(),
             redraw: false.into(),
+            drawing: RefCell::default(),
             narrowed: Cell::default(),
             slow: Cell::default(),
             placed: RefCell::default(),
@@ -335,6 +348,7 @@ impl Ui {
         ui.actions();
         ui.group_buttons();
         ui.rooms();
+        ui.save_strength();
 
         let me = ui.clone();
         ruler.connect_resize(move |_, w, _| {
@@ -408,6 +422,9 @@ impl Ui {
             Event::Changed => self.reload(),
             Event::Scanning(on) => {
                 self.scanning.set(on);
+                if !on {
+                    crate::gentle::give_back();
+                }
                 self.later();
             }
             Event::Folder(e) => {
@@ -814,6 +831,29 @@ impl Ui {
         self.window.add_controller(keys);
     }
 
+    /// Asks for less when nobody looks, and when the system has little to give.
+    fn save_strength(self: &Rc<Self>) {
+        let me = Rc::downgrade(self);
+        self.window.connect_suspended_notify(move |w| {
+            if let Some(me) = me.upgrade() {
+                me.grid.hide(w.is_suspended());
+            }
+        });
+        let me = Rc::downgrade(self);
+        self.memory.connect_low_memory_warning(move |_, _| {
+            if let Some(me) = me.upgrade() {
+                me.thumbs.forget();
+            }
+        });
+        let me = Rc::downgrade(self);
+        self.power.connect_power_saver_enabled_notify(move |p| {
+            if let Some(me) = me.upgrade() {
+                me.work.rest(p.is_power_saver_enabled());
+            }
+        });
+        self.work.rest(self.power.is_power_saver_enabled());
+    }
+
     fn rooms(self: &Rc<Self>) {
         // Where more than one fits, the last one counts.
         for (when, room, space) in [
@@ -892,6 +932,7 @@ impl Ui {
                 me.content();
                 me.show_picked();
                 me.slow.set(start.elapsed());
+                crate::times::say("resize", start);
             }
         };
         if self.slow.get().as_millis() < 15 {
@@ -920,14 +961,21 @@ impl Ui {
     }
 
     /// The photos on this page.
-    fn shown(&self) -> Vec<Rc<Item>> {
+    fn shown(&self) -> Rc<Vec<Rc<Item>>> {
+        match self.drawing.borrow().as_ref() {
+            Some(d) => d.shown.get_or_init(|| self.found()).clone(),
+            None => self.found(),
+        }
+    }
+
+    fn found(&self) -> Rc<Vec<Rc<Item>>> {
         let page = self.page.borrow();
         let search = if *page == Page::Search { self.asked() } else { String::new() };
         let mut all = self.state.borrow().on(&page, &search);
         if *page == Page::Photos && self.settings.borrow().by_added {
             all.sort_by_key(|i| std::cmp::Reverse(i.photo.added));
         }
-        all
+        Rc::new(all)
     }
 
     /// The search, with its slips put right.
@@ -936,8 +984,15 @@ impl Ui {
         if self.exact.get() || !self.settings.borrow().fuzzy {
             return text.into();
         }
+        if let Some(d) = self.drawing.borrow().as_ref() {
+            return d.asked.get_or_init(|| self.mended(&text)).clone();
+        }
+        self.mended(&text)
+    }
+
+    fn mended(&self, text: &str) -> String {
         let state = self.state.borrow();
-        yaad_query::mend(&text, &state.names, &state.words)
+        yaad_query::mend(text, &state.names, &state.words)
     }
 
     fn with_text(&self) -> Vec<Rc<Item>> {
@@ -945,6 +1000,7 @@ impl Ui {
     }
 
     fn draw(self: &Rc<Self>) {
+        let start = std::time::Instant::now();
         self.redraw.set(false);
         self.narrowed.set(false);
         // An album can go away under the page that shows it.
@@ -953,6 +1009,8 @@ impl Ui {
             self.page.replace(Page::Photos);
             self.trail.borrow_mut().clear();
         }
+        // Several parts ask for the same: find it once.
+        self.drawing.replace(Some(Asked::default()));
         self.navigation();
         self.place_groups();
         self.bar();
@@ -960,6 +1018,8 @@ impl Ui {
         self.above();
         self.content();
         self.show_picked();
+        self.drawing.replace(None);
+        crate::times::say("draw", start);
     }
 
     /// Years, Months and All are in the bar, or under the page's name on phones.
@@ -1657,7 +1717,7 @@ impl Ui {
         (tall.to_bits(), gap).hash(&mut hash);
         photos.iter().for_each(|p| (p.shape.to_bits(), p.large).hash(&mut hash));
         let mut placed = self.placed.borrow_mut();
-        if placed.0 != width {
+        if placed.0 != width || placed.1.len() > 4000 {
             *placed = (width, HashMap::new());
         }
         let bands = || Rc::new(yaad_layout::wall(photos, width, tall, gap));

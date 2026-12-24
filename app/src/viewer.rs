@@ -303,10 +303,11 @@ impl Viewer {
     fn show(self: &Rc<Self>, id: i64) {
         let Some(ui) = self.ui() else { return };
         let Some(item) = ui.state.borrow().get(id).cloned() else { return };
+        let start = std::time::Instant::now();
         self.now.set(Some(id));
         self.zoom_to(1.0);
         // The small copy is there at once; the large one takes a moment.
-        self.thumbs.show(&self.slot, &item.key, 0);
+        self.thumbs.show(&self.slot, &item.key, (0, 0));
         self.slot.picture.set_alternative_text(Some(&item.says()));
         let (me, path) = (Rc::downgrade(self), item.key.0.clone());
         glib::spawn_future_local(async move {
@@ -316,6 +317,7 @@ impl Viewer {
             {
                 me.thumbs.done(&me.slot);
                 me.slot.picture.set_paintable(Some(&t));
+                crate::times::say("open", start);
             }
         });
         self.tell(&ui, &item);
@@ -331,7 +333,7 @@ impl Viewer {
         for &i in list[start..].iter().take(across) {
             let Some(item) = ui.state.borrow().get(i).cloned() else { continue };
             let slot = Slot::new(gtk::ContentFit::Cover);
-            self.thumbs.show(&slot, &item.key, 0);
+            self.thumbs.show(&slot, &item.key, (0, 0));
             let size = gtk::Box::builder().width_request(if i == id { 64 } else { 40 }).height_request(48).build();
             let o = gtk::Overlay::builder().child(&size).overflow(gtk::Overflow::Hidden).build();
             o.add_overlay(&slot.picture);

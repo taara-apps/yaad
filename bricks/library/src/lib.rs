@@ -306,6 +306,12 @@ impl Library {
 
     // ---------------------------------------------------------- learned
 
+    /// For work that can be done again: don't wait for the disk after each
+    /// step. A power cut can lose the last few, but breaks nothing.
+    pub fn in_a_hurry(&self) -> Result<()> {
+        self.db.pragma_update(None, "synchronous", "NORMAL")
+    }
+
     /// How a photo looks (`tidy`): kept apart from what models say.
     pub fn set_look(&mut self, id: i64, hash: u64, sharpness: f64, colours: &[&str]) -> Result<()> {
         let tx = self.db.transaction()?;

@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -20,8 +20,11 @@ const QUEUE: usize = 300;
 /// A photo's file, and when it changed.
 pub type Key = (String, i64);
 
-/// A copy of a photo, this large.
-type Copy = (Key, u32);
+/// Width and height in pixels. Nothing: the whole small copy.
+pub type Size = (u32, u32);
+
+/// A photo for a place of this size.
+type Copy = (Key, Size);
 
 /// A place in the window for one photo at a time.
 #[derive(Clone)]
@@ -42,7 +45,7 @@ type Jobs = Arc<(Mutex<Vec<Copy>>, Condvar)>;
 
 pub struct Thumbs {
     jobs: Jobs,
-    ready: RefCell<HashMap<Copy, (gdk::Texture, u64)>>,
+    ready: RefCell<HashMap<Copy, (gdk::MemoryTexture, u64)>>,
     waiting: RefCell<HashMap<Copy, Vec<(Slot, u64)>>>,
     clock: Cell<u64>,
 }
@@ -50,7 +53,7 @@ pub struct Thumbs {
 impl Thumbs {
     pub fn new(cache: PathBuf) -> Rc<Thumbs> {
         let jobs: Jobs = Arc::default();
-        let (send, done) = async_channel::unbounded::<(Copy, Option<gdk::Texture>)>();
+        let (send, done) = async_channel::unbounded::<(Copy, Option<gdk::MemoryTexture>)>();
         let hands = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 6));
         for _ in 0..hands {
             let (jobs, send, cache) = (jobs.clone(), send.clone(), cache.clone());
@@ -65,9 +68,7 @@ impl Thumbs {
                         }
                     }
                 };
-                let texture = yaad_thumb::cached(&cache, copy.0.0.as_ref(), copy.0.1, copy.1)
-                    .ok()
-                    .and_then(|p| gdk::Texture::from_filename(p).ok());
+                let texture = texture(&cache, &copy).ok();
                 if send.send_blocking((copy, texture)).is_err() {
                     return;
                 }
@@ -94,11 +95,7 @@ impl Thumbs {
         self.clock.get()
     }
 
-    pub fn ready(&self, key: &Key) -> Option<gdk::Texture> {
-        self.at_hand(&(key.clone(), SIZE))
-    }
-
-    fn at_hand(&self, copy: &Copy) -> Option<gdk::Texture> {
+    fn at_hand(&self, copy: &Copy) -> Option<gdk::MemoryTexture> {
         let now = self.tick();
         let mut ready = self.ready.borrow_mut();
         let entry = ready.get_mut(copy)?;
@@ -106,16 +103,14 @@ impl Thumbs {
         Some(entry.0.clone())
     }
 
-    /// Show a photo in a slot, now or as soon as it's there. The slot is
-    /// `side` pixels on its longest side.
-    pub fn show(&self, slot: &Slot, key: &Key, side: i32) {
+    /// Show a photo in a slot, now or as soon as it's there.
+    pub fn show(&self, slot: &Slot, key: &Key, size: Size) {
         let now = self.tick();
         slot.want.set(now);
-        // A little larger than the copy does no harm.
-        let copy = (key.clone(), if side > SIZE as i32 * 5 / 4 { LARGE } else { SIZE });
+        let copy = (key.clone(), size);
         let texture = self.at_hand(&copy);
         slot.missing.set(texture.is_none());
-        slot.picture.set_paintable(texture.clone().or_else(|| self.ready(key)).as_ref());
+        slot.picture.set_paintable(texture.clone().or_else(|| self.at_hand(&(key.clone(), (0, 0)))).as_ref());
         if texture.is_some() {
             return;
         }
@@ -138,9 +133,9 @@ impl Thumbs {
     }
 
     /// The slot is in sight: if it still waits, it goes before all others.
-    pub fn hurry(&self, slot: &Slot, key: &Key, side: i32) {
+    pub fn hurry(&self, slot: &Slot, key: &Key, size: Size) {
         if slot.missing.get() {
-            self.show(slot, key, side);
+            self.show(slot, key, size);
         }
     }
 
@@ -150,7 +145,13 @@ impl Thumbs {
         slot.picture.set_paintable(gdk::Paintable::NONE);
     }
 
-    fn arrived(&self, copy: Copy, texture: Option<gdk::Texture>) {
+    /// Nobody sees the window, or the system is short of memory.
+    pub fn forget(&self) {
+        self.ready.borrow_mut().clear();
+        crate::gentle::give_back();
+    }
+
+    fn arrived(&self, copy: Copy, texture: Option<gdk::MemoryTexture>) {
         let slots = self.waiting.borrow_mut().remove(&copy).unwrap_or_default();
         let Some(texture) = texture else {
             // It can't be read: don't ask again.
@@ -166,7 +167,7 @@ impl Thumbs {
         let now = self.tick();
         let mut ready = self.ready.borrow_mut();
         ready.insert(copy, (texture, now));
-        let bytes = |t: &gdk::Texture| t.width() as usize * t.height() as usize * 4;
+        let bytes = |t: &gdk::MemoryTexture| t.width() as usize * t.height() as usize * 3;
         let mut used: usize = ready.values().map(|v| bytes(&v.0)).sum();
         if used > KEEP {
             // The oldest go, until a fifth is free.
@@ -184,15 +185,27 @@ impl Thumbs {
     }
 }
 
+/// Made for its place: no more memory than it fills on the screen, and
+/// nothing left to do for the drawing but to copy it.
+fn texture(cache: &Path, (key, (w, h)): &Copy) -> Result<gdk::MemoryTexture, String> {
+    // A little larger than the copy does no harm.
+    let side = if *w.max(h) > SIZE * 5 / 4 { LARGE } else { SIZE };
+    let small = yaad_thumb::cached(cache, key.0.as_ref(), key.1, side)?;
+    let whole = (*w, *h) == (0, 0);
+    Ok(to_texture(if whole { yaad_thumb::make(&small, SIZE)? } else { yaad_thumb::exact(&small, *w, *h)? }))
+}
+
+fn to_texture(img: yaad_thumb::Pixels) -> gdk::MemoryTexture {
+    let (w, h) = img.dimensions();
+    let bytes = glib::Bytes::from_owned(img.into_raw());
+    gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8, &bytes, w as usize * 3)
+}
+
 /// A photo as large as a screen needs it, decoded on another thread.
 pub async fn large(path: String) -> Option<gdk::MemoryTexture> {
     let (send, done) = async_channel::bounded(1);
     std::thread::spawn(move || {
-        let texture = yaad_thumb::make(path.as_ref(), 2560).ok().map(|img| {
-            let (w, h) = img.dimensions();
-            let bytes = glib::Bytes::from_owned(img.into_raw());
-            gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8, &bytes, w as usize * 3)
-        });
+        let texture = yaad_thumb::make(path.as_ref(), 2560).ok().map(to_texture);
         let _ = send.send_blocking(texture);
     });
     done.recv().await.ok().flatten()
