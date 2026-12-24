@@ -9,6 +9,7 @@ command-line tool put them together.
 | `thumb` | Small upright copies, and their cache | `yaad-brick thumb a.jpg 512 small.jpg` |
 | `library` | Remembers photos, favourites, albums, Trash, what was learned | SQLite file |
 | `query` | Understands a search | `yaad-brick query beach in summer` |
+| `layout` | Places photos of any shape so that they fill the width | `yaad-brick layout 1000 1.5 0.67 1.5` |
 | `tidy` | Colours, sharpness, likeness, without a model | `yaad-brick look a.jpg` |
 | `update` | Asks github.com for a newer version, when told to | `yaad-brick update` |
 | `models` | Runs the models people add | `yaad-brick model try my-model a.jpg` |

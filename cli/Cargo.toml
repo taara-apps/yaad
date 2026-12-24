@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 yaad-models = { path = "../bricks/models" }
+yaad-layout = { path = "../bricks/layout" }
 yaad-query = { path = "../bricks/query" }
 yaad-scan = { path = "../bricks/scan" }
 yaad-thumb = { path = "../bricks/thumb" }

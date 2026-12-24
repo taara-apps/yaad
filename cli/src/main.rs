@@ -10,6 +10,7 @@ const HELP: &str = "Yaad's bricks, one at a time.
   yaad-brick scan FOLDER            the photos in it: date, size, camera, file
   yaad-brick thumb PHOTO SIZE TO    a small upright JPEG copy
   yaad-brick look PHOTO             its colours and sharpness, without a model
+  yaad-brick layout WIDTH SHAPE…    where photos go; a shape is width / height
   yaad-brick query WORDS…           how a search is understood
   yaad-brick model check FOLDER     is this a model Yaad can use? (runs nothing)
   yaad-brick model try FOLDER PHOTO what the model says about a photo
@@ -49,6 +50,20 @@ fn run(args: &[&str]) -> Result<(), String> {
             let img = yaad_thumb::make(Path::new(photo), 512)?;
             let l = yaad_tidy::look(&yaad_thumb::sample(&img, side, side)).ok_or("can't look")?;
             println!("colours\t{}\nsharpness\t{:.0}\nhash\t{:016x}", l.colours.join(", "), l.sharpness, l.hash);
+        }
+        ["layout", width, shapes @ ..] if !shapes.is_empty() => {
+            let width = width.parse().map_err(|_| "the width isn't a number")?;
+            let photos = shapes
+                .iter()
+                .map(|s| s.parse().map(|shape| yaad_layout::Photo { shape, large: false }))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| "a shape is a number, such as 1.5")?;
+            for b in yaad_layout::wall(&photos, width, 172.0, 4) {
+                println!("{} high", b.height);
+                for p in b.places {
+                    println!("\tphoto {}\t{} × {} at {}, {}", p.item + 1, p.width, p.height, p.x, p.y);
+                }
+            }
         }
         ["query", words @ ..] if !words.is_empty() => {
             for c in yaad_query::read(&words.join(" "), &Default::default()) {

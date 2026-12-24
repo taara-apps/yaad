@@ -3011,6 +3011,7 @@ dependencies = [
  "notify",
  "serde",
  "serde_json",
+ "yaad-layout",
  "yaad-library",
  "yaad-models",
  "yaad-query",
@@ -3024,6 +3025,7 @@ dependencies = [
 name = "yaad-cli"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "yaad-layout",
  "yaad-models",
  "yaad-query",
  "yaad-scan",
@@ -3031,6 +3033,10 @@ dependencies = [
  "yaad-tidy",
  "yaad-update",
 ]
+
+[[package]]
+name = "yaad-layout"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "yaad-library"
