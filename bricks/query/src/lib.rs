@@ -278,6 +278,15 @@ pub fn read(text: &str, names: &Names) -> Vec<Chip> {
     for m in MONTHS {
         take(Kind::Time, m, m);
     }
+    // "2026-08" is a month.
+    for pair in words.windows(2) {
+        let year = pair[0].len() == 4 && pair[0].parse().is_ok_and(|y: i32| (1900..2100).contains(&y));
+        let month = pair[1].parse().ok().filter(|m| (1..=12).contains(m) && pair[1].len() == 2);
+        if let (true, Some(m)) = (year, month) {
+            let m: usize = m;
+            take(Kind::Time, MONTHS[m - 1], &pair[1]);
+        }
+    }
     for w in &words {
         if w.len() == 4 && w.parse().is_ok_and(|y: i32| (1900..2100).contains(&y)) {
             take(Kind::Time, w, w);
@@ -303,7 +312,14 @@ pub fn read(text: &str, names: &Names) -> Vec<Chip> {
 /// Does a photo have this?
 pub fn matches(chip: &Chip, photo: &Facts) -> bool {
     let has = |list: &[String]| list.iter().any(|x| x.eq_ignore_ascii_case(&chip.value));
-    match chip.kind {
+    // A caption or a file name can say it too: "March on Washington" is not
+    // about the month. But "may" is in too many sentences.
+    let said = || match SEASONS.iter().find(|s| s.0 == chip.value) {
+        _ if chip.value == "May" => false,
+        Some(s) => s.1.iter().any(|w| says(photo.words, w)),
+        None => split(&chip.value).iter().all(|w| says(photo.words, w)),
+    };
+    let fits = match chip.kind {
         Kind::Person => has(photo.people),
         Kind::Place => has(photo.places),
         Kind::Colour => has(photo.colours),
@@ -316,7 +332,6 @@ pub fn matches(chip: &Chip, photo: &Facts) -> bool {
                 chip.value.parse() == Ok(photo.year)
             }
         }
-        // A caption or a file name can say it too, when no model did.
         Kind::Thing => {
             has(photo.things) || {
                 let said = split(photo.words);
@@ -327,7 +342,18 @@ pub fn matches(chip: &Chip, photo: &Facts) -> bool {
             }
         }
         Kind::Word => photo.words.to_lowercase().contains(&chip.value),
-    }
+    };
+    fits || said()
+}
+
+/// Is this word there, as a word of its own?
+fn says(text: &str, word: &str) -> bool {
+    let (t, w) = (text.as_bytes(), word.as_bytes());
+    let edge = |b: Option<&u8>| b.is_none_or(|b| !b.is_ascii_alphanumeric() && b.is_ascii());
+    !w.is_empty()
+        && t.windows(w.len()).enumerate().any(|(i, x)| {
+            x.eq_ignore_ascii_case(w) && edge(i.checked_sub(1).and_then(|i| t.get(i))) && edge(t.get(i + w.len()))
+        })
 }
 
 /// The search without one of its chips, and without a small word that would
@@ -356,6 +382,24 @@ mod tests {
     }
     fn say(q: &str) -> Vec<(Kind, String)> {
         read(q, &names()).into_iter().map(|c| (c.kind, c.value)).collect()
+    }
+
+    #[test]
+    fn a_name_can_hold_a_month_or_a_colour() {
+        let none: &[String] = &[];
+        let photo = |month, words| Facts { year: 1963, month, people: none, places: none, things: none, colours: none, words };
+        let finds = |q: &str, f: &Facts| read(q, &names()).iter().all(|c| matches(c, f));
+        assert!(finds("march on washington", &photo(8, "march-on-washington.jpg")));
+        assert!(finds("winter shelves", &photo(7, "Winter_Shelves.jpg")));
+        assert!(finds("blue moon", &photo(7, "blue moon.png")));
+        assert!(finds("march", &photo(3, "x.jpg")));
+        assert!(!finds("march", &photo(8, "marching.jpg")));
+        assert!(!finds("may", &photo(8, "you may see")));
+    }
+
+    #[test]
+    fn reads_a_month_in_numbers() {
+        assert_eq!(say("2026-08"), [(Kind::Time, "2026".into()), (Kind::Time, "August".into())]);
     }
 
     #[test]
