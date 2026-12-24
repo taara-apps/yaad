@@ -10,4 +10,4 @@ repository.workspace = true
 kamadak-exif = "0.6"
 
 [dev-dependencies]
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

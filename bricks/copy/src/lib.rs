@@ -3,6 +3,8 @@
 //! into the copy. A camera writes more than people expect: its serial number,
 //! small copies of the photo from before a crop, notes of its own.
 
+pub mod film;
+
 use std::io::{BufReader, Cursor};
 use std::path::Path;
 
@@ -43,11 +45,61 @@ pub fn dress(jpeg: Vec<u8>, original: &Path, taken: &str, place: Option<(f64, f6
     put(&jpeg, read(original).as_ref(), &more, false).unwrap_or(jpeg)
 }
 
-/// The bytes of a JPEG file without the place, and the picture as it was.
-/// `None` when it isn't a JPEG that can be taken apart.
+/// The bytes of a JPEG, PNG or WebP file without the place, and the picture as
+/// it was. `None` when it's another kind, or can't be taken apart.
 pub fn without_place(file: &Path) -> Option<Vec<u8>> {
-    let jpeg = std::fs::read(file).ok()?;
-    put(&jpeg, read(file).as_ref(), &[], true)
+    let all = std::fs::read(file).ok()?;
+    match all.get(..12)? {
+        [0x89, b'P', b'N', b'G', ..] => png(&all),
+        [b'R', b'I', b'F', b'F', .., b'W', b'E', b'B', b'P'] => webp(&all),
+        _ => put(&all, read(file).as_ref(), &[], true),
+    }
+}
+
+/// Without words. What is needed to show it, and how, stays.
+fn png(all: &[u8]) -> Option<Vec<u8>> {
+    const SHOW: [&[u8]; 16] = [
+        b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"cICP", b"sBIT", b"bKGD", b"pHYs", b"acTL",
+        b"fcTL", b"fdAT",
+    ];
+    let mut out = all.get(..8)?.to_vec();
+    let mut at = 8;
+    loop {
+        let long = u32::from_be_bytes(all.get(at..at + 4)?.try_into().ok()?) as usize;
+        let name = all.get(at + 4..at + 8)?;
+        let part = all.get(at..at.checked_add(long)?.checked_add(12)?)?;
+        if SHOW.contains(&name) {
+            out.extend(part);
+        }
+        if name == b"IEND" {
+            return Some(out);
+        }
+        at += part.len();
+    }
+}
+
+fn webp(all: &[u8]) -> Option<Vec<u8>> {
+    const SHOW: [&[u8]; 7] = [b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ANIM", b"ANMF", b"ICCP"];
+    let end = u32::from_le_bytes(all.get(4..8)?.try_into().ok()?) as usize + 8;
+    let mut out = all.get(..12)?.to_vec();
+    let mut at = 12;
+    while at + 8 <= end {
+        let long = u32::from_le_bytes(all.get(at + 4..at + 8)?.try_into().ok()?) as usize;
+        let to = at.checked_add(8)?.checked_add(long)?;
+        let part = all.get(at..to + (to < all.len() && long % 2 == 1) as usize)?;
+        if SHOW.contains(&&part[..4]) {
+            let start = out.len();
+            out.extend(part);
+            if part.starts_with(b"VP8X") {
+                // It says that there are words, and now there are none.
+                *out.get_mut(start + 8)? &= !0b1100;
+            }
+        }
+        at += 8 + long + long % 2;
+    }
+    let long = u32::try_from(out.len() - 8).ok()?;
+    out[4..8].copy_from_slice(&long.to_le_bytes());
+    Some(out)
 }
 
 fn read(file: &Path) -> Option<Exif> {
@@ -184,5 +236,32 @@ mod tests {
         assert!(says(&new, exif::Tag::Orientation).unwrap().starts_with("row 0 at right"), "the picture is still on its side");
         assert_eq!(image::load_from_memory(&new).unwrap().into_rgb8(), image::load_from_memory(&jpeg()).unwrap().into_rgb8());
         std::fs::remove_file(from).unwrap();
+    }
+
+    #[test]
+    fn other_pictures_without_words() {
+        let file = std::env::temp_dir().join(format!("yaad-copy-{}.x", std::process::id()));
+        let of = |bytes: &[u8]| {
+            std::fs::write(&file, bytes).unwrap();
+            without_place(&file).unwrap()
+        };
+        let img = image::RgbaImage::from_fn(9, 7, |x, y| image::Rgba([x as u8 * 20, y as u8 * 20, 9, 100]));
+        let mut png = Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let clean = png.into_inner();
+        let mut with = clean.clone();
+        with.splice(33..33, [&5u32.to_be_bytes()[..], b"tEXt45.4N", &[0; 4]].concat());
+        assert_eq!(of(&with), clean);
+        let mut webp = Cursor::new(Vec::new());
+        img.write_to(&mut webp, image::ImageFormat::WebP).unwrap();
+        let clean = webp.into_inner();
+        let mut with = clean.clone();
+        with.extend(b"EXIF\x05\0\0\x0045.4N\0");
+        let long = with.len() as u32 - 8;
+        with[4..8].copy_from_slice(&long.to_le_bytes());
+        let new = of(&with);
+        assert!(!has(&new, b"45.4N"));
+        assert_eq!(image::load_from_memory(&new).unwrap().into_rgba8(), img);
+        std::fs::remove_file(file).unwrap();
     }
 }
