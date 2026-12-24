@@ -26,6 +26,16 @@ pub enum Room {
     Phone,
 }
 
+/// How much of it there is.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Space {
+    Normal,
+    /// A large screen: photos and details are larger.
+    Large,
+    /// A phone on its side: bars are lower, and extras go.
+    Low,
+}
+
 /// Hears what the models are doing.
 type Listener = Box<dyn Fn(&str)>;
 /// A name, an icon, where it leads and how many photos are there.
@@ -76,6 +86,7 @@ pub struct Ui {
     group: Cell<Group>,
     picked: RefCell<Option<BTreeSet<i64>>>,
     room: Cell<Room>,
+    space: Cell<Space>,
     width: Cell<i32>,
     scanning: Cell<bool>,
     trouble: RefCell<String>,
@@ -276,7 +287,7 @@ impl Ui {
             .default_width(1280)
             .default_height(860)
             .width_request(360)
-            .height_request(480)
+            .height_request(320)
             .content(&toasts)
             .build();
 
@@ -292,6 +303,7 @@ impl Ui {
             group: Group::All.into(),
             picked: RefCell::default(),
             room: Room::Wide.into(),
+            space: Space::Normal.into(),
             width: 0.into(),
             scanning: false.into(),
             trouble: RefCell::default(),
@@ -759,16 +771,25 @@ impl Ui {
     }
 
     fn rooms(self: &Rc<Self>) {
-        for (room, max) in [(Room::Tablet, 900.0), (Room::Phone, 599.0)] {
-            let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-                adw::BreakpointConditionLengthType::MaxWidth,
-                max,
-                adw::LengthUnit::Px,
-            ));
+        // Where more than one fits, the last one counts.
+        for (when, room, space) in [
+            ("min-width: 1500px", Room::Wide, Space::Large),
+            ("max-width: 900px", Room::Tablet, Space::Normal),
+            ("max-width: 599px", Room::Phone, Space::Normal),
+            ("max-height: 520px and min-width: 901px", Room::Wide, Space::Low),
+            ("max-height: 520px and min-width: 600px and max-width: 900px", Room::Tablet, Space::Low),
+        ] {
+            let bp = adw::Breakpoint::new(adw::BreakpointCondition::parse(when).expect("a condition from this list"));
             let me = self.clone();
-            bp.connect_apply(move |_| me.set_room(room));
+            bp.connect_apply(move |_| {
+                me.space.set(space);
+                me.set_room(room);
+            });
             let me = self.clone();
-            bp.connect_unapply(move |_| me.set_room(Room::Wide));
+            bp.connect_unapply(move |_| {
+                me.space.set(Space::Normal);
+                me.set_room(Room::Wide);
+            });
             self.window.add_breakpoint(bp);
         }
         self.set_room(Room::Wide);
@@ -781,7 +802,8 @@ impl Ui {
         self.split.set_show_sidebar(wide && self.settings.borrow().sidebar);
         self.rail.set_visible(room == Room::Tablet);
         self.orbit.set_visible(room == Room::Phone);
-        for (class, on) in [("phone", room == Room::Phone), ("above-bar", room == Room::Phone)] {
+        let low = self.space.get() == Space::Low;
+        for (class, on) in [("phone", room == Room::Phone), ("above-bar", room == Room::Phone), ("low", low)] {
             if on {
                 self.window.add_css_class(class);
             } else {
@@ -789,6 +811,7 @@ impl Ui {
             }
         }
         self.viewer.set_phone(room == Room::Phone);
+        self.viewer.set_space(self.space.get());
         // There is no room for more, and phones have no use for it.
         self.header.set_decoration_layout((room == Room::Phone).then_some(":close"));
         if !(room == Room::Phone) && *self.page.borrow() == Page::Library {
@@ -1129,7 +1152,12 @@ impl Ui {
             let i = gtk::Image::builder().icon_name(icon).pixel_size(if rail { 20 } else { 18 }).css_classes(["pill"]).build();
             i.set_halign(gtk::Align::Center);
             b.append(&i);
-            b.append(&gtk::Label::new(Some(name)));
+            if rail && self.space.get() == Space::Low {
+                b.set_tooltip_text(Some(name));
+                i.update_property(&[gtk::accessible::Property::Label(name)]);
+            } else {
+                b.append(&gtk::Label::new(Some(name)));
+            }
             let button = gtk::Button::builder().child(&b).build();
             let here = *now == page || (!rail && page == Page::Library && !root(now));
             if here {
@@ -1517,7 +1545,7 @@ impl Ui {
             rows::columns(items.len(), 3, side, side)
         } else {
             let shapes: Vec<f64> = items.iter().map(|i| i.shape).collect();
-            rows::justify(&shapes, width, self.settings.borrow().row, gap)
+            rows::justify(&shapes, width, self.settings.borrow().row * if self.space.get() == Space::Large { 1.35 } else { 1.0 }, gap)
         };
         let why = chips
             .iter()

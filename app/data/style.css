@@ -175,3 +175,8 @@ button.pickone, togglebutton.pickone { border-radius: 999px; }
 .phone .segments button { padding: 0 10px; }
 .phone headerbar { padding: 0 4px; }
 .phone windowcontrols button { margin: 8px 0; }
+
+/* A phone on its side. */
+.low headerbar { min-height: 44px; }
+.low .rail { border-spacing: 4px; }
+.low .rail > button { min-height: 36px; }

@@ -9,7 +9,7 @@ use gtk::glib;
 use crate::grid::words;
 use crate::state::{Item, Page};
 use crate::thumbs::{Slot, Thumbs, large};
-use crate::ui::{Ui, clear};
+use crate::ui::{Space, Ui, clear};
 use crate::wrap::Wrap;
 
 pub struct Viewer {
@@ -22,6 +22,7 @@ pub struct Viewer {
     percent: gtk::Label,
     zoom: Cell<f64>,
     film: gtk::Box,
+    film_scroll: gtk::ScrolledWindow,
     panel: gtk::Box,
     panel_scroll: gtk::ScrolledWindow,
     heart: gtk::Button,
@@ -117,7 +118,7 @@ impl Viewer {
 
         let me = Rc::new(Viewer {
             root, side, title, sub, slot, sight, percent,
-            zoom: Cell::new(1.0), film, panel, panel_scroll, heart, info,
+            zoom: Cell::new(1.0), film, film_scroll, panel, panel_scroll, heart, info,
             ui: RefCell::default(),
             thumbs,
             list: RefCell::default(),
@@ -203,6 +204,13 @@ impl Viewer {
         self.side.set_orientation(if phone { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal });
         self.panel_scroll.set_width_request(if phone { -1 } else { 320 });
         self.panel_scroll.set_height_request(if phone { 300 } else { -1 });
+    }
+
+    pub fn set_space(&self, space: Space) {
+        self.film_scroll.set_visible(space != Space::Low);
+        if !self.phone.get() {
+            self.panel_scroll.set_width_request(if space == Space::Large { 380 } else { 320 });
+        }
     }
 
     pub fn zoom_by(&self, by: f64) {
