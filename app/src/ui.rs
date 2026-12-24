@@ -918,6 +918,10 @@ impl Ui {
         }
     }
 
+    fn has_labels(&self) -> bool {
+        self.state.borrow().live().any(|i| !i.things.is_empty() || !i.text.is_empty())
+    }
+
     fn places(&self) -> Vec<(&'static str, Vec<Place>)> {
         let s = self.state.borrow();
         let live = s.live().count();
@@ -931,7 +935,7 @@ impl Ui {
             ],
         )];
         // Only there when a model has said something.
-        if s.live().any(|i| !i.things.is_empty() || !i.text.is_empty()) {
+        if self.has_labels() {
             all.push(("Explore", vec![("Things and Text".to_owned(), "yaad-text-symbolic", Page::Things, 0)]));
         }
         all.push(("Albums", vec![("All Albums".to_owned(), "yaad-library-symbolic", Page::Albums, s.albums.len())]));
@@ -1080,7 +1084,9 @@ impl Ui {
                 .margin_top(9)
                 .build();
             to.append(&b);
-            items.push(("Favourites", "yaad-heart-symbolic", Page::Favourites));
+            if self.has_labels() {
+                items.insert(1, ("Things", "yaad-text-symbolic", Page::Things));
+            }
         } else {
             items.push(("Library", "yaad-library-symbolic", Page::Library));
         }
