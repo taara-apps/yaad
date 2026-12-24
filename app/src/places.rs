@@ -361,6 +361,28 @@ impl Places {
 
 // -------------------------------------------------------- date and place
 
+/// A field for a day, with a calendar for those who would rather point at it.
+pub fn with_calendar(day: &gtk::Entry) -> gtk::Box {
+    let month = gtk::Calendar::new();
+    let pop = gtk::Popover::builder().child(&month).build();
+    let pick = gtk::MenuButton::builder().icon_name("yaad-time-symbolic").tooltip_text("Choose the Day").popover(&pop).css_classes(["image-button"]).build();
+    named(&pick, "Choose the Day");
+    let line = gtk::Box::builder().spacing(8).build();
+    line.append(day);
+    line.append(&pick);
+    pop.connect_show(glib::clone!(#[weak] day, #[weak] month, move |_| {
+        if let Some(d) = moment(&day.text(), "00:00") {
+            month.select_day(&d);
+        }
+    }));
+    month.connect_day_selected(glib::clone!(#[weak] day, #[weak] pop, move |m| {
+        if pop.is_visible() {
+            day.set_text(&m.date().format("%Y-%m-%d").unwrap_or_default());
+        }
+    }));
+    line
+}
+
 /// Correct the day, the time and the place of a photo. The file stays as it is.
 pub fn edit(ui: &Rc<Ui>, id: i64) {
     let Some(item) = ui.state.borrow().get(id).cloned() else { return };
@@ -377,26 +399,8 @@ pub fn edit(ui: &Rc<Ui>, id: i64) {
     let taken = item.photo.file.taken.clone();
     let (day_box, day) = field("Date", taken.get(..10).unwrap_or(""), "2026-08-31");
     let (time_box, time) = field("Time", &crate::look::clock(item.time()), &crate::look::clock("18:30"));
-    // A calendar for those who would rather point at the day.
-    let month = gtk::Calendar::new();
-    let pop = gtk::Popover::builder().child(&month).build();
-    let pick = gtk::MenuButton::builder().icon_name("yaad-time-symbolic").tooltip_text("Choose the Day").popover(&pop).css_classes(["image-button"]).build();
-    named(&pick, "Choose the Day");
-    let line = gtk::Box::builder().spacing(8).build();
     day_box.remove(&day);
-    line.append(&day);
-    line.append(&pick);
-    day_box.append(&line);
-    pop.connect_show(glib::clone!(#[weak] day, #[weak] month, move |_| {
-        if let Some(d) = moment(&day.text(), "00:00") {
-            month.select_day(&d);
-        }
-    }));
-    month.connect_day_selected(glib::clone!(#[weak] day, #[weak] pop, move |m| {
-        if pop.is_visible() {
-            day.set_text(&m.date().format("%Y-%m-%d").unwrap_or_default());
-        }
-    }));
+    day_box.append(&with_calendar(&day));
     let when = gtk::Box::builder().spacing(12).homogeneous(true).build();
     when.append(&day_box);
     when.append(&time_box);
@@ -608,7 +612,7 @@ fn search(towns: &Towns, typed: &str) -> Vec<Found> {
 }
 
 /// "2026-08-31" and "18:30", or "6:30 PM".
-fn moment(day: &str, time: &str) -> Option<glib::DateTime> {
+pub fn moment(day: &str, time: &str) -> Option<glib::DateTime> {
     let mut day = day.trim().split('-').map(|p| p.parse::<i32>().ok());
     let (y, m, d) = (day.next()??, day.next()??, day.next()??);
     if day.next().is_some() || !(1..=9999).contains(&y) {

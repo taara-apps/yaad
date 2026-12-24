@@ -195,7 +195,7 @@ fn keep_up(
         }
         state = place(&folder);
         say(tell, Event::Scanning(true));
-        if let Err(e) = scan(&mut lib, &folder, tell).and_then(|()| name(&mut lib, tell)).and_then(|()| look(&mut lib, thumbs, tell)) {
+        if let Err(e) = scan(&mut lib, &folder, tell).and_then(|()| name(&mut lib, tell)).and_then(|()| look(&mut lib, thumbs, tell)).and_then(|()| blur(&mut lib, thumbs, tell)) {
             say(tell, Event::Folder(e));
         }
         if !say(tell, Event::Scanning(false)) {
@@ -396,6 +396,31 @@ fn look(lib: &mut Library, thumbs: &Path, tell: &async_channel::Sender<Event>) -
         }
         Ok::<(), String>(())
     })?;
+    if !new.is_empty() {
+        say(tell, Event::Changed);
+    }
+    Ok(())
+}
+
+/// How blurry photos are. This needs a larger copy than the other looks: the
+/// one that the window shows, too.
+fn blur(lib: &mut Library, thumbs: &Path, tell: &async_channel::Sender<Event>) -> Result<(), String> {
+    let doubles = doubles(lib).map_err(|e| e.to_string())?;
+    let photos = lib.photos().map_err(|e| e.to_string())?;
+    let new: Vec<_> = photos.into_iter().filter(|p| p.blur.is_none() && p.file.length.is_none() && !doubles.contains(&p.file.path)).collect();
+    for some in new.chunks(50) {
+        let mut done = Vec::new();
+        for p in some {
+            // One at a time, and nobody waits for it.
+            gentle::wait();
+            let small = yaad_thumb::cached(thumbs, Path::new(&p.file.path), p.file.modified, SIZE, crate::photo::make);
+            // It is tried again next time, if the file can't be read.
+            if let Some(img) = small.ok().and_then(|s| yaad_thumb::make(&s, SIZE).ok()) {
+                done.push((p.id, yaad_tidy::blur(&img, img.width() as usize).unwrap_or(-1.0)));
+            }
+        }
+        lib.set_blur(&done).map_err(|e| e.to_string())?;
+    }
     if !new.is_empty() {
         say(tell, Event::Changed);
     }

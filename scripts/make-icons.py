@@ -24,6 +24,7 @@ NAMES = {
     "yaad-colour": "sun", "yaad-recent": "clock", "yaad-album": "folder",
     "yaad-library": "grid", "yaad-link": "link",
     "yaad-general": "gear", "yaad-models": "chip", "yaad-lock": "lock",
+    "yaad-memories": "images", "yaad-cake": "cake",
     "yaad-online": "wifi", "yaad-web": "globe", "yaad-update": "cdown", "yaad-done": "checkc",
     "yaad-minus": "minus", "yaad-down": "down", "yaad-edit": "pencil",
     "yaad-video": "video", "yaad-play": "play", "yaad-pause": "pause",

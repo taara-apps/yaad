@@ -450,6 +450,11 @@ impl Viewer {
         let Some(ui) = self.ui() else { return };
         let Some(item) = ui.state.borrow().get(id).cloned() else { return };
         self.now.set(Some(id));
+        if item.is_screenshot() {
+            let now = glib::DateTime::now_utc().map_or(0, |t| t.to_unix());
+            // Only Clean Up wants to know: it's no harm when this isn't saved.
+            let _ = ui.lib.borrow().set_opened(id, now);
+        }
         self.kind.set(0);
         self.fine.set(0);
         match item.photo.file.length {

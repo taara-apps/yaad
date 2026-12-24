@@ -11,10 +11,11 @@ const HELP: &str = "Yaad's bricks, one at a time.
   yaad-brick thumb PHOTO SIZE TO    a small upright JPEG copy
   yaad-brick film VIDEO SIZE TO     a picture out of a video, and how long it is
   yaad-brick develop RAW SIZE TO    a JPEG from what the sensor saw
-  yaad-brick look PHOTO             its colours and sharpness, without a model
+  yaad-brick look PHOTO             its colours, sharpness and blur, without a model
   yaad-brick layout WIDTH SHAPE…    where photos go; a shape is width / height
   yaad-brick place LAT LON          what a place is called, without the internet
   yaad-brick place NAME             towns with that name, and where they are
+  yaad-brick memory FOLDER          the trips and full days in it, seen from its last day
   yaad-brick query WORDS…           how a search is understood
   yaad-brick model check FOLDER     is this a model Yaad can use? (runs nothing)
   yaad-brick model try FOLDER PHOTO what the model says about a photo
@@ -91,6 +92,9 @@ fn run(args: &[&str]) -> Result<(), String> {
             let img = make(photo, 512)?;
             let l = yaad_tidy::look(&yaad_thumb::sample(&img, side, side)).ok_or("can't look")?;
             println!("colours\t{}\nsharpness\t{:.0}\nhash\t{:016x}", l.colours.join(", "), l.sharpness, l.hash);
+            if let Some(b) = yaad_tidy::blur(&img, img.width() as usize) {
+                println!("blur\t{:.0} %", b * 100.0);
+            }
         }
         ["layout", width, shapes @ ..] if !shapes.is_empty() => {
             let width = width.parse().map_err(|_| "the width isn't a number")?;
@@ -116,6 +120,28 @@ fn run(args: &[&str]) -> Result<(), String> {
         ["place", name @ ..] if !name.is_empty() => {
             for (s, at) in yaad_place::Towns::open().find(&name.join(" "), 10) {
                 println!("{:.3}\t{:.3}\t{}\t{}\t{}", at.0, at.1, s.name, s.region, s.country);
+            }
+        }
+        ["memory", folder] => {
+            let towns = yaad_place::Towns::open();
+            let all: Vec<_> = yaad_scan::walk(Path::new(folder)).0.iter().filter_map(|p| yaad_scan::read(p).ok()).collect();
+            let moments: Vec<_> = all
+                .iter()
+                .map(|f| {
+                    let n = |r: std::ops::Range<usize>| f.taken.get(r).and_then(|t| t.parse().ok()).unwrap_or(0);
+                    yaad_memory::Moment {
+                        date: (n(0..4) as i32, n(5..7), n(8..10)),
+                        time: n(11..13) * 3600 + n(14..16) * 60 + n(17..19),
+                        place: f.place.and_then(|p| towns.at(p.0, p.1)).map(|s| [s.name, s.region, s.country]),
+                        at: f.place,
+                        words: folder.to_lowercase(),
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            let today = moments.iter().map(|m| m.date).max().unwrap_or((1970, 1, 1));
+            for m in yaad_memory::memories(&moments, today, &[]) {
+                println!("{}\t{}\t{} photos", m.title, m.sub, m.photos.len());
             }
         }
         ["query", words @ ..] if !words.is_empty() => {

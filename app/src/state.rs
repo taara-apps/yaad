@@ -1,6 +1,7 @@
 //! The library as the window sees it: every photo with what is known of it,
 //! and the pages it can be seen through.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use gtk::glib;
@@ -107,6 +108,16 @@ impl Item {
     }
 
     /// The numbers of all its files.
+    /// All files of the shot, together.
+    pub fn bytes(&self) -> u64 {
+        self.photo.file.size + self.others.iter().map(|o| o.photo.file.size).sum::<u64>()
+    }
+
+    pub fn is_screenshot(&self) -> bool {
+        let path = self.photo.file.path.to_lowercase();
+        path.contains("screenshot") || path.contains("screen shot") || self.photo.labels.iter().any(|l| l.value == "Screenshot")
+    }
+
     pub fn ids(&self) -> impl Iterator<Item = i64> {
         std::iter::once(self.id()).chain(self.others.iter().map(|o| o.id()))
     }
@@ -206,6 +217,10 @@ pub enum Page {
     Favourites,
     Things,
     Thing(String),
+    Memories,
+    CleanUp,
+    /// The one with this name: see `Tale`.
+    Memory(String),
     People,
     Person(Who),
     Places,
@@ -218,6 +233,42 @@ pub enum Page {
     Trash,
     /// On phones: the way to everything else.
     Library,
+}
+
+/// So many in one heap: when these are gone, the next ones come.
+const MOST: usize = 60;
+
+/// Photos that could go, for one reason.
+#[derive(Clone)]
+pub struct Heap {
+    pub title: &'static str,
+    pub sub: String,
+    pub scraps: Vec<Scrap>,
+}
+
+#[derive(Clone)]
+pub struct Scrap {
+    pub item: std::rc::Rc<Item>,
+    pub note: &'static str,
+    /// It goes, unless a person says no.
+    pub go: bool,
+}
+
+/// Looks the same.
+impl PartialEq for Scrap {
+    fn eq(&self, b: &Scrap) -> bool {
+        (self.item.id(), &self.item.key, self.note, self.go) == (b.item.id(), &b.item.key, b.note, b.go)
+    }
+}
+
+/// A memory, with its photos in the order of time.
+#[derive(Clone)]
+pub struct Tale {
+    pub id: String,
+    pub birthday: bool,
+    pub title: String,
+    pub sub: String,
+    pub items: Vec<std::rc::Rc<Item>>,
 }
 
 /// A person with a name, or a group of faces that nobody has named.
@@ -261,6 +312,7 @@ pub struct Read {
     faces: Vec<Face>,
     people: Vec<(i64, String)>,
     asks: Vec<Ask>,
+    birthdays: Vec<(i64, String)>,
 }
 
 impl Read {
@@ -272,6 +324,7 @@ impl Read {
             faces: l.faces()?,
             people: l.people()?,
             asks: l.asks()?,
+            birthdays: l.birthdays()?,
         })
     }
 }
@@ -303,6 +356,13 @@ pub struct State {
     /// Those with a name first, and those with many faces.
     pub people: Vec<Person>,
     pub asks: Vec<Ask>,
+    /// Of whom, and when: `1990-12-23`.
+    pub birthdays: Vec<(i64, String)>,
+    /// Photos of one moment that look nearly the same, the best one first.
+    alike: Vec<Vec<i64>>,
+    heaps: RefCell<Option<std::rc::Rc<Vec<Heap>>>>,
+    /// The memories of a day, once somebody has asked for them.
+    tales: RefCell<Option<(yaad_memory::Date, std::rc::Rc<Vec<Tale>>)>>,
     /// Every word that captions, texts and file names use.
     pub words: HashSet<String>,
     /// Show one photo of each moment.
@@ -319,7 +379,7 @@ pub struct State {
 
 impl State {
     pub fn new(read: Read, s: &Settings) -> State {
-        let Read { photos, albums, groups, faces, people, asks } = read;
+        let Read { photos, albums, groups, faces, people, asks, birthdays } = read;
         let people = persons(faces, people);
         // A photo that doesn't say where it's from is from where most are.
         let count = |south: bool| photos.iter().filter_map(|p| p.file.place).filter(|p| (p.0 < 0.0) == south).count();
@@ -347,7 +407,7 @@ impl State {
             .flat_map(|i| yaad_query::words(&i.words))
             .filter(|w| w.chars().count() > 2 && w.chars().all(char::is_alphabetic))
             .collect();
-        let mut me = State { items, at, albums, groups, names, words, people, asks, folder: s.folder.clone(), stack: s.stack, ..State::default() };
+        let mut me = State { items, at, albums, groups, names, words, people, asks, birthdays, folder: s.folder.clone(), stack: s.stack, ..State::default() };
         me.pile();
         me
     }
@@ -367,11 +427,57 @@ impl State {
         ids.iter().flat_map(|id| self.get(*id).map_or(vec![*id], |i| i.ids().collect())).collect()
     }
 
+    /// The short stories for today.
+    pub fn memories(&self) -> std::rc::Rc<Vec<Tale>> {
+        let now = glib::DateTime::now_local().map_or((1970, 1, 1), |d| (d.year(), d.month() as u32, d.day_of_month() as u32));
+        if let Some((day, tales)) = &*self.tales.borrow()
+            && *day == now
+        {
+            return tales.clone();
+        }
+        let items: Vec<&std::rc::Rc<Item>> = self.live().filter(|i| !i.is_video() && !self.behind.contains(&i.id())).collect();
+        let moments: Vec<yaad_memory::Moment> = items
+            .iter()
+            .map(|i| {
+                let clock = |r: std::ops::Range<usize>| i.photo.file.taken.get(r).and_then(|t| t.parse::<u32>().ok()).unwrap_or(0);
+                let albums = self.albums.iter().filter(|a| a.photos.contains(&i.id())).map(|a| a.name.as_str());
+                yaad_memory::Moment {
+                    // A date that is only that of the file says nothing.
+                    date: if dated(&i.photo) { (i.year, i.month, i.day) } else { (0, 0, 0) },
+                    time: clock(11..13) * 3600 + clock(14..16) * 60 + clock(17..19),
+                    place: i.spot.as_ref().map(|s| [s.name.clone(), s.region.clone(), s.country.clone()]),
+                    at: i.photo.file.place,
+                    people: i.people.clone(),
+                    favourite: i.photo.favourite,
+                    sharpness: i.photo.sharpness,
+                    words: albums.chain([i.words.as_str()]).collect::<Vec<_>>().join("\n").to_lowercase(),
+                }
+            })
+            .collect();
+        let days = |(id, day): &(i64, String)| {
+            let mut p = day.split('-').map(|p| p.parse::<u32>().ok());
+            let day = (p.next()?? as i32, p.next()??, p.next()??);
+            Some((self.person(Who::Named(*id))?.name.clone(), day))
+        };
+        let birthdays: Vec<_> = self.birthdays.iter().filter_map(days).collect();
+        let tales = yaad_memory::memories(&moments, now, &birthdays).into_iter();
+        let tales = tales.map(|m| Tale { items: m.photos.iter().map(|i| items[*i].clone()).collect(), id: m.id, birthday: m.kind == yaad_memory::Kind::Birthday, title: m.title, sub: m.sub });
+        let tales = std::rc::Rc::new(tales.collect::<Vec<_>>());
+        self.tales.replace(Some((now, tales.clone())));
+        tales
+    }
+
+    pub fn memory(&self, id: &str) -> Option<Tale> {
+        self.memories().iter().find(|t| t.id == id).cloned()
+    }
+
     /// Find the photos of the same moment.
     fn pile(&mut self) {
+        self.tales.take();
+        self.heaps.take();
         self.stacks.clear();
         self.behind.clear();
-        if self.stack {
+        {
             let shots: Vec<_> = self
                 .items
                 .iter()
@@ -386,11 +492,64 @@ impl State {
                     })
                 })
                 .collect();
-            for g in yaad_tidy::similar(&shots) {
+            self.alike = yaad_tidy::similar(&shots);
+            for g in self.alike.iter().filter(|_| self.stack) {
                 self.stacks.insert(g[0], g.len());
                 self.behind.extend(&g[1..]);
             }
         }
+    }
+
+    /// What could go: each heap with the reason.
+    pub fn heaps(&self) -> std::rc::Rc<Vec<Heap>> {
+        self.heaps.borrow_mut().get_or_insert_with(|| self.find_heaps().into()).clone()
+    }
+
+    fn find_heaps(&self) -> Vec<Heap> {
+        /// Blurrier than this is out of focus for everybody.
+        const BLURRY: f64 = 0.42;
+        const WEEKS: i64 = 14 * 24 * 3600;
+        let now = glib::DateTime::now_utc().map_or(0, |t| t.to_unix());
+        let safe: HashSet<i64> = self.albums.iter().filter(|a| a.query.is_none()).flat_map(|a| a.photos.iter().copied()).collect();
+        let scrap = |i: &std::rc::Rc<Item>, note: &'static str, go: bool| Scrap { item: i.clone(), note, go: go && !i.photo.favourite && !i.photo.kept && !safe.contains(&i.id()) };
+        let mut out = Vec::new();
+        let mut told = HashSet::new();
+        for g in &self.alike {
+            let items: Vec<_> = g.iter().filter_map(|i| self.get(*i)).collect();
+            if items.len() < 2 || items[1..].iter().all(|i| i.photo.kept) {
+                continue;
+            }
+            told.extend(g.iter().copied());
+            let copies = items[1..].iter().all(|i| i.photo.file.size == items[0].photo.file.size && i.photo.hash == items[0].photo.hash);
+            let apart = items.iter().map(|i| i.seconds()).max().unwrap_or(0) - items.iter().map(|i| i.seconds()).min().unwrap_or(0);
+            let (title, sub) = match (copies, items.len(), apart) {
+                (true, ..) => ("The Same Photo Again", "These files are copies of each other.".to_owned()),
+                (_, 2, 0) => ("Almost the Same Shot", "These were taken at the same moment.".into()),
+                (_, 2, 1) => ("Almost the Same Shot", "These were taken 1 second apart.".into()),
+                (_, 2, s) if s < 60 => ("Almost the Same Shot", format!("These were taken {s} seconds apart.")),
+                (_, 2, _) => ("Almost the Same Shot", "These were taken a minute apart.".into()),
+                _ => ("Similar Photos", "Yaad keeps the best one. You can choose another.".into()),
+            };
+            let best = if copies { "Best: the first one" } else if items[0].photo.favourite { "Best: a favourite" } else { "Best: the sharpest" };
+            let rest = if copies { "A copy" } else { "Almost the same" };
+            let scraps = items.iter().enumerate().map(|(n, i)| scrap(i, if n == 0 { best } else { rest }, n > 0)).collect();
+            out.push(Heap { title, sub, scraps });
+        }
+        // The newest first, like everywhere.
+        out.sort_by_key(|h| std::cmp::Reverse(h.scraps[0].item.seconds()));
+        let still = || self.live().filter(|i| !i.is_video() && !i.photo.kept && !i.photo.favourite && !told.contains(&i.id()));
+        let mut more = |title, sub: &str, all: Vec<Scrap>| {
+            let n = all.len();
+            if n > 0 {
+                let sub = if n > MOST { format!("{sub} The first {MOST} of {n}.") } else { sub.to_owned() };
+                out.push(Heap { title, sub, scraps: all.into_iter().take(MOST).collect() });
+            }
+        };
+        more("Blurry Photos", "Nothing in them is sharp.", still().filter(|i| i.photo.blur.is_some_and(|b| b > BLURRY) && !i.is_screenshot()).map(|i| scrap(i, "Out of focus", true)).collect());
+        let old = |i: &&std::rc::Rc<Item>| i.is_screenshot() && now - i.photo.opened.unwrap_or(0).max(i.photo.added) > WEEKS;
+        // Nobody can tell from the picture whether it's still needed.
+        more("Old Screenshots", "You have not opened these for 2 weeks.", still().filter(old).map(|i| scrap(i, "Not opened", false)).collect());
+        out
     }
 
     pub fn get(&self, id: i64) -> Option<&std::rc::Rc<Item>> {
@@ -518,7 +677,8 @@ impl State {
             Page::Search => self.find(search).into_iter().map(|f| f.1).collect(),
             Page::Folder(at) => pick(&|i| self.folders(i) == *at),
             Page::Place(at) => pick(&|i| i.spot.as_ref().is_some_and(|s| at.contains(s))),
-            Page::Things | Page::People | Page::Places | Page::Library | Page::Albums => Vec::new(),
+            Page::Memory(id) => self.memory(id).map(|t| t.items).unwrap_or_default(),
+            Page::Things | Page::CleanUp | Page::Memories | Page::People | Page::Places | Page::Library | Page::Albums => Vec::new(),
         }
     }
 }

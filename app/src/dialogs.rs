@@ -369,6 +369,8 @@ const NEWS: &str = "<p>The first version. It has:</p>\
     <li>JPEG, HEIC, AVIF and camera RAW, with a RAW and its JPEG as one photo</li>\
     <li>Videos and Live Photos</li>\
     <li>Places on a map that works offline, and a way to correct the date and the place</li>\
+    <li>Memories of your trips, days and people, and birthdays</li>\
+    <li>Clean Up, for copies, similar shots, blurry photos and old screenshots</li>\
     <li>People: the faces in your photos in groups, once you download what finds them</li>\
     <li>Search in your own words, such as “dog in the snow”, with a download too</li>\
     <li>Models that you add yourself, for tags, captions and text</li>\
@@ -450,7 +452,9 @@ const TABS: [(&str, &str); 5] = [
 const MODELS: usize = 2;
 
 /// What people type for a setting that has another name.
-const ALSO: [(&str, &str); 15] = [
+const ALSO: [(&str, &str); 17] = [
+    ("Clean Up", "duplicates copies blurry similar screenshots space"),
+    ("Memories", "stories trips birthday slideshow"),
     ("Use the Internet", "online network offline map streets updates"),
     ("Detailed Street Maps", "internet osm openstreetmap streets"),
     ("Places", "map location gps geo where"),
@@ -784,6 +788,25 @@ fn fill_smart(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
         me.later();
     });
     find.append(&row("Fuzzy Search", "Finds “montain” as “mountain”", Some(&s)));
+
+    let enjoy = group(page, "Enjoy and Tidy");
+    let memories = ui.settings.borrow().memories;
+    let me = ui.clone();
+    let s = switch("Memories", memories, move |on| {
+        me.settings.borrow_mut().memories = on;
+        me.settings.borrow().save();
+        me.later();
+    });
+    enjoy.append(&row("Memories", "Makes short stories of your trips, days and people", Some(&s)));
+
+    let clean = ui.settings.borrow().clean;
+    let me = ui.clone();
+    let s = switch("Clean Up", clean, move |on| {
+        me.settings.borrow_mut().clean = on;
+        me.settings.borrow().save();
+        me.later();
+    });
+    enjoy.append(&row("Clean Up", "Finds similar, blurry and old photos", Some(&s)));
 
     let learning = group(page, "Learning");
     let to = go.clone();

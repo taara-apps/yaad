@@ -10,7 +10,7 @@ use crate::dialogs::{named, row};
 use crate::eyes::{self, JOB, PAIRS};
 use crate::get;
 use crate::grid::{Cover, Goal, Line, words};
-use crate::state::{Page, Person, State, Who, best, counted};
+use crate::state::{MONTHS, Page, Person, State, Who, best, counted};
 use crate::thumbs::{Key, Slot};
 use crate::ui::Ui;
 use crate::wrap::Wrap;
@@ -224,6 +224,64 @@ pub fn answer(ui: &Rc<Ui>, ask: Ask, said: Option<bool>) {
         let how = if said.is_some() { format!("Yaad keeps them apart from {text}") } else { "Yaad won’t ask this again".into() };
         ui.say(&how, Some(undo));
     }
+}
+
+/// What the button on a person's page says.
+pub fn birthday(state: &State, person: i64) -> String {
+    let day = state.birthdays.iter().find(|b| b.0 == person).and_then(|b| crate::places::moment(&b.1, "00:00"));
+    day.map_or_else(|| "Add Birthday".into(), |d| format!("Birthday, {} {}", d.day_of_month(), MONTHS[d.month() as usize - 1]))
+}
+
+/// When is it? Yaad makes a memory on that day.
+pub fn ask_birthday(ui: &Rc<Ui>, person: i64) {
+    let (name, was) = {
+        let state = ui.state.borrow();
+        let Some(p) = state.person(Who::Named(person)) else { return };
+        (p.name.clone(), state.birthdays.iter().find(|b| b.0 == person).map(|b| b.1.clone()))
+    };
+    let day = gtk::Entry::builder().text(was.as_deref().unwrap_or("")).placeholder_text("1990-08-31").hexpand(true).activates_default(true).build();
+    named(&day, "Birthday");
+    let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
+    body.append(&crate::places::with_calendar(&day));
+    let wrong = words("Type it like 1990-08-31, or leave it empty.", "danger-text");
+    wrong.set_visible(false);
+    body.append(&wrong);
+    let ask = adw::AlertDialog::builder()
+        .heading(format!("{name}’s Birthday"))
+        .body("Yaad makes a memory each year on this day.")
+        .extra_child(&body)
+        .default_response("save")
+        .close_response("cancel")
+        .build();
+    ask.add_responses(&[("cancel", "Cancel"), ("save", "Save")]);
+    ask.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+    let check = glib::clone!(#[weak] ask, #[weak] wrong, move |d: &gtk::Entry| {
+        let fine = d.text().trim().is_empty() || crate::places::moment(&d.text(), "00:00").is_some();
+        wrong.set_visible(!fine && d.text().trim().len() >= 10);
+        ask.set_response_enabled("save", fine);
+    });
+    day.connect_changed(check);
+    let me = ui.clone();
+    let field = day.clone();
+    ask.connect_response(Some("save"), move |_, _| {
+        let new = crate::places::moment(&field.text(), "00:00").and_then(|d| d.format("%Y-%m-%d").ok()).map(String::from);
+        if new == was {
+            return;
+        }
+        let put = move |ui: &Rc<Ui>, day: Option<&str>| {
+            let done = ui.lib.borrow_mut().set_birthday(person, day);
+            match done {
+                Ok(()) => ui.reload(),
+                Err(e) => ui.say(&format!("That couldn't be saved: {e}"), NOTHING),
+            }
+        };
+        put(&me, new.as_deref());
+        let said = if new.is_some() { "Yaad makes a memory each year on this day" } else { "Birthday removed" };
+        let was = was.clone();
+        me.say(said, Some(move |ui: &Rc<Ui>| put(ui, was.as_deref())));
+    });
+    ask.present(Some(&ui.window));
+    day.grab_focus();
 }
 
 /// Choose who somebody is, among those with a name, or type a new one.

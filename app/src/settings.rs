@@ -42,6 +42,12 @@ pub struct Settings {
     pub window: Option<(i32, i32, bool)>,
     /// Say where photos were taken, and show them on a map.
     pub places: bool,
+    /// Make short stories of the photos.
+    pub memories: bool,
+    /// Find similar, blurry and old photos.
+    pub clean: bool,
+    /// Cards above the photos.
+    pub highlights: bool,
     /// May Yaad use the internet for what is below?
     pub internet: bool,
     /// Get the map with streets from OpenStreetMap.
@@ -76,6 +82,9 @@ impl Default for Settings {
             sidebar: true,
             window: None,
             places: true,
+            memories: true,
+            clean: true,
+            highlights: true,
             internet: false,
             streets: false,
             updates: false,

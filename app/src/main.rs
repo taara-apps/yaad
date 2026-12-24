@@ -15,6 +15,7 @@ mod player;
 mod sense;
 mod settings;
 mod state;
+mod story;
 mod thumbs;
 mod times;
 mod turned;

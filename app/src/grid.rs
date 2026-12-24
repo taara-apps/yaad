@@ -9,7 +9,7 @@ use gtk::glib::BoxedAnyObject;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
-use crate::state::{Item, Who};
+use crate::state::{Item, Scrap, Who};
 use crate::thumbs::{Key, Size, Slot, Thumbs};
 
 #[derive(Clone)]
@@ -48,6 +48,22 @@ pub enum Goal {
     Folder(String),
     Album(i64),
     Person(Who),
+    /// All photos of a memory, or play it.
+    Memory(String),
+    Play(String),
+    Birthday(i64),
+    People,
+    CleanUp,
+}
+
+/// Something that wants a look, above the photos.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    pub key: Key,
+    pub kind: String,
+    pub title: String,
+    pub sub: String,
+    pub goal: Goal,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,7 +88,12 @@ pub enum Line {
     Group { name: String, sub: String },
     Photos { tiles: Vec<Tile>, height: i32, gap: i32 },
     Covers { covers: Vec<Cover>, width: i32, height: i32 },
-    Detail { key: Key, kind: String, title: String, sub: String, edit: Option<Goal> },
+    Detail { key: Key, kind: String, title: String, sub: String, edit: Option<Goal>, more: Option<(String, Goal)> },
+    /// The memory of today.
+    Hero { key: Key, title: String, sub: String, id: String },
+    Strip { cards: Vec<Card> },
+    /// Photos that could go, and whether they will.
+    Heap { title: String, sub: String, scraps: Vec<Scrap> },
     /// Is somebody in these two faces the same?
     Ask { faces: [Key; 2], name: String, ask: yaad_library::Ask },
     Space(i32),
@@ -84,6 +105,8 @@ pub enum Did {
     Cover(Goal),
     Edit(Goal),
     Answer(yaad_library::Ask, Option<bool>),
+    /// This photo goes, or stays.
+    Mark(i64, bool),
     EditGroup(String),
     /// Tab was pressed: on to what comes after the photos, or back.
     Leave(gtk::DirectionType),
@@ -476,6 +499,108 @@ impl Grid {
         }
     }
 
+    /// A large card: the memory of today.
+    fn hero(self: &Rc<Self>, side: i32, key: &Key, title: &str, sub: &str, id: &str) -> gtk::Widget {
+        let narrow = side < 24;
+        let inner = self.scroll.width().max(320) - 2 * side;
+        let wide = if narrow { inner } else { inner * 52 / 100 };
+        let card = gtk::Box::builder()
+            .orientation(if narrow { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal })
+            .margin_start(side)
+            .margin_end(side)
+            .margin_bottom(32)
+            .overflow(gtk::Overflow::Hidden)
+            .css_classes(["hero"])
+            .build();
+        let play = gtk::Button::builder().child(&self.picture(Some(key), wide, (wide * 2 / 3).min(420))).css_classes(["bare"]).build();
+        crate::dialogs::named(&play, &format!("Play {title}"));
+        card.append(&play);
+        let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).valign(gtk::Align::Center).css_classes(["words"]).build();
+        text.append(&words("New memory", "kind"));
+        text.append(&words(title, "big"));
+        text.append(&words(sub, "sub"));
+        let acts = gtk::Box::builder().spacing(8).margin_top(16).build();
+        let content = gtk::Box::builder().spacing(8).build();
+        content.append(&gtk::Image::from_icon_name("yaad-play-symbolic"));
+        content.append(&gtk::Label::new(Some("Play")));
+        let start = gtk::Button::builder().child(&content).css_classes(["suggested-action"]).build();
+        let all = gtk::Button::with_label("Show Photos");
+        for (b, goal) in [(&play, Goal::Play(id.into())), (&start, Goal::Play(id.into())), (&all, Goal::Memory(id.into()))] {
+            let me = self.clone();
+            b.connect_clicked(move |_| (me.did)(Did::Cover(goal.clone())));
+        }
+        acts.append(&start);
+        acts.append(&all);
+        text.append(&acts);
+        card.append(&text);
+        card.upcast()
+    }
+
+    /// Photos that are nearly the same, or that nobody will miss.
+    fn heap(self: &Rc<Self>, side: i32, title: &str, sub: &str, scraps: &[Scrap]) -> gtk::Widget {
+        let vertical = gtk::Orientation::Vertical;
+        let card = gtk::Box::builder().orientation(vertical).spacing(12).margin_start(side).margin_end(side).margin_bottom(24).css_classes(["hero", "heap"]).build();
+        let head = gtk::Box::builder().orientation(vertical).build();
+        head.append(&words(title, "section"));
+        head.append(&words(sub, "sub"));
+        card.append(&head);
+        let row = gtk::Box::builder().spacing(12).css_classes(["row"]).build();
+        for Scrap { item, note, go } in scraps {
+            let b = gtk::Box::builder().orientation(vertical).spacing(6).build();
+            let photo = self.picture(Some(&item.key), (148.0 * item.shape.clamp(0.7, 2.4)) as i32, 148);
+            let check = gtk::Image::builder().icon_name("yaad-check-symbolic").halign(gtk::Align::Start).valign(gtk::Align::Start).can_target(false).css_classes(["check"]).build();
+            photo.add_overlay(&check);
+            let button = gtk::ToggleButton::builder().child(&photo).active(*go).css_classes(["scrap"]).build();
+            crate::dialogs::named(&button, &format!("Move to Trash: {}", item.says()));
+            b.append(&button);
+            let l = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(1).css_classes(["note"]).build();
+            let note = *note;
+            let say = glib::clone!(#[weak] l, move |go: bool| {
+                l.set_text(if go || note.starts_with("Best") || note == "Not opened" { note } else { "Keep" });
+                if go { l.remove_css_class("keep") } else { l.add_css_class("keep") }
+            });
+            say(*go);
+            b.append(&l);
+            let (me, id) = (self.clone(), item.id());
+            button.connect_toggled(move |b| {
+                say(b.is_active());
+                (me.did)(Did::Mark(id, b.is_active()));
+            });
+            row.append(&b);
+        }
+        card.append(&gtk::ScrolledWindow::builder().vscrollbar_policy(gtk::PolicyType::Never).child(&row).build());
+        card.upcast()
+    }
+
+    /// Small cards side by side, that can be moved when they don't fit.
+    fn strip(self: &Rc<Self>, side: i32, cards: &[Card]) -> gtk::Widget {
+        let row = gtk::Box::builder().spacing(16).homogeneous(true).margin_start(side).margin_end(side).margin_top(6).margin_bottom(18).build();
+        for c in cards {
+            let b = gtk::Box::builder().spacing(16).build();
+            let face = self.picture(Some(&c.key), 60, 60);
+            face.add_css_class("face");
+            face.set_valign(gtk::Align::Center);
+            b.append(&face);
+            let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+            for (say, class) in [(&c.kind, "kind"), (&c.title, "name"), (&c.sub, "sub")] {
+                let l = gtk::Label::builder().label(say).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).css_classes([class]).build();
+                text.append(&l);
+            }
+            b.append(&text);
+            let button = gtk::Button::builder().child(&b).width_request(248).hexpand(true).css_classes(["highlight"]).build();
+            crate::dialogs::named(&button, &[&*c.kind, &c.title, &c.sub].join(", "));
+            let (me, goal) = (self.clone(), c.goal.clone());
+            button.connect_clicked(move |_| (me.did)(Did::Cover(goal.clone())));
+            row.append(&button);
+        }
+        gtk::ScrolledWindow::builder()
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .child(&row)
+            .build()
+            .upcast()
+    }
+
     fn build(self: &Rc<Self>, line: &Line) -> gtk::Widget {
         let side = self.side.get();
         let page = |orientation, spacing| {
@@ -528,7 +653,7 @@ impl Grid {
                 }
                 b.upcast()
             }
-            Line::Detail { key, kind, title, sub, edit } => {
+            Line::Detail { key, kind, title, sub, edit, more } => {
                 let b = page(gtk::Orientation::Horizontal, 32);
                 b.set_margin_top(24);
                 b.set_margin_bottom(32);
@@ -542,20 +667,38 @@ impl Grid {
                 text.append(&words(kind, "kind"));
                 text.append(&words(title, "big"));
                 text.append(&words(sub, "sub"));
+                let acts = gtk::Box::builder().spacing(8).margin_top(16).visible(edit.is_some() || more.is_some()).build();
+                text.append(&acts);
                 if let Some(goal) = edit.clone() {
                     let name = match goal {
+                        Goal::Play(_) => "Play",
                         Goal::Person(Who::New(_)) => "Add Name",
                         Goal::Person(_) => "Edit Name",
                         _ => "Edit Album",
                     };
-                    let edit = gtk::Button::builder().label(name).halign(gtk::Align::Start).margin_top(16).build();
+                    let edit = gtk::Button::builder().label(name).build();
+                    if matches!(goal, Goal::Play(_)) {
+                        edit.add_css_class("suggested-action");
+                    }
                     let me = self.clone();
                     edit.connect_clicked(move |_| (me.did)(Did::Edit(goal.clone())));
-                    text.append(&edit);
+                    acts.append(&edit);
+                }
+                if let Some((name, goal)) = more.clone() {
+                    let content = gtk::Box::builder().spacing(8).build();
+                    content.append(&gtk::Image::from_icon_name("yaad-cake-symbolic"));
+                    content.append(&gtk::Label::new(Some(&name)));
+                    let b = gtk::Button::builder().child(&content).build();
+                    let me = self.clone();
+                    b.connect_clicked(move |_| (me.did)(Did::Edit(goal.clone())));
+                    acts.append(&b);
                 }
                 b.append(&text);
                 b.upcast()
             }
+            Line::Hero { key, title, sub, id } => self.hero(side, key, title, sub, id),
+            Line::Strip { cards } => self.strip(side, cards),
+            Line::Heap { title, sub, scraps } => self.heap(side, title, sub, scraps),
             Line::Ask { faces, name, ask } => {
                 let b = page(gtk::Orientation::Vertical, 0);
                 b.set_margin_bottom(32);

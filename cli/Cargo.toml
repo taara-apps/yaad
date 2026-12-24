@@ -16,6 +16,7 @@ default = ["heic"]
 heic = ["yaad-scan/heic", "yaad-thumb/heic"]
 
 [dependencies]
+yaad-memory = { path = "../bricks/memory" }
 yaad-meaning = { path = "../bricks/meaning" }
 yaad-models = { path = "../bricks/models" }
 yaad-choose = { path = "../bricks/choose" }

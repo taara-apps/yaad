@@ -10,10 +10,10 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use yaad_library::Library;
 
-use crate::grid::{Cover, Did, Goal, Grid, Line, Tile, words};
+use crate::grid::{Card, Cover, Did, Goal, Grid, Line, Tile, words};
 use crate::sense::Sense;
 use crate::settings::Settings;
-use crate::state::{Group, Item, MONTHS, Page, Read, State, Who, counted, photos};
+use crate::state::{Group, Heap, Item, MONTHS, Page, Read, Scrap, State, Who, counted, photos};
 use crate::thumbs::Thumbs;
 use crate::viewer::Viewer;
 use crate::work::{Event, Limits, Work};
@@ -88,6 +88,7 @@ pub struct Ui {
     order: gtk::Box,
     pub thumbs: Rc<Thumbs>,
     pub viewer: Rc<Viewer>,
+    pub story: Rc<crate::story::Story>,
 
     pub lib: RefCell<Library>,
     pub state: RefCell<State>,
@@ -98,6 +99,8 @@ pub struct Ui {
     trail: RefCell<Vec<Page>>,
     group: Cell<Group>,
     picked: RefCell<Option<BTreeSet<i64>>>,
+    /// What a person said on the Clean Up page: this one goes, or stays.
+    marks: RefCell<std::collections::HashMap<i64, bool>>,
     pub room: Cell<Room>,
     space: Cell<Space>,
     width: Cell<i32>,
@@ -185,6 +188,15 @@ impl Ui {
         sorts.append(&taken);
         sorts.append(&added);
         order.append(&sorts);
+        let show = gtk::Box::builder().spacing(12).build();
+        let named = words("Show Highlights", "name");
+        named.set_hexpand(true);
+        named.set_valign(gtk::Align::Center);
+        show.append(&named);
+        let highlights = gtk::Switch::builder().active(settings.highlights).valign(gtk::Align::Center).tooltip_text("Cards above your photos: birthdays, faces to name and photos to check").build();
+        crate::dialogs::named(&highlights, "Show Highlights");
+        show.append(&highlights);
+        order.append(&show);
         let sizing = gtk::MenuButton::builder()
             .icon_name("yaad-size-symbolic")
             .tooltip_text("View Options")
@@ -324,12 +336,16 @@ impl Ui {
         let layers = gtk::Overlay::builder().child(&split).build();
         layers.add_overlay(&orbit);
         layers.add_overlay(&viewer.root);
+        let story = crate::story::Story::new(thumbs.clone());
+        layers.add_overlay(&story.root);
         // What an open photo covers is not there for the keyboard or a screen reader.
         let under = layers.child().expect("what is under the viewer");
-        viewer.root.connect_visible_notify(move |v| {
-            under.set_can_focus(!v.is_visible());
-            under.update_state(&[gtk::accessible::State::Hidden(v.is_visible())]);
-        });
+        for over in [viewer.root.upcast_ref::<gtk::Widget>(), story.root.upcast_ref()] {
+            over.connect_visible_notify(glib::clone!(#[weak] under, move |v| {
+                under.set_can_focus(!v.is_visible());
+                under.update_state(&[gtk::accessible::State::Hidden(v.is_visible())]);
+            }));
+        }
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&layers));
         let (width, height, maximized) = settings.window.unwrap_or_else(|| {
@@ -352,7 +368,7 @@ impl Ui {
 
         let ui = Rc::new(Ui {
             window, toasts, split, nav, rail, orbit, header, starts, ends, middle, groups, title, sub, big, big_sub, big_box,
-            find, entry, chips, places, pages, above, note, others, grid, months, actions, sizes, order, thumbs, viewer,
+            find, entry, chips, places, pages, above, note, others, grid, months, actions, sizes, order, thumbs, viewer, story,
             lib: lib.into(),
             state: RefCell::default(),
             settings: settings.into(),
@@ -361,6 +377,7 @@ impl Ui {
             trail: RefCell::default(),
             group: Group::All.into(),
             picked: RefCell::default(),
+            marks: RefCell::default(),
             room: Room::Wide.into(),
             space: Space::Normal.into(),
             width: 0.into(),
@@ -430,6 +447,11 @@ impl Ui {
         added.connect_toggled(move |b| {
             me.settings.borrow_mut().by_added = b.is_active();
             me.set_group(Group::All);
+        });
+        let me = ui.clone();
+        highlights.connect_active_notify(move |b| {
+            me.settings.borrow_mut().highlights = b.is_active();
+            me.later();
         });
         let me = ui.clone();
         sizing.connect_active_notify(move |b| {
@@ -822,6 +844,17 @@ impl Ui {
             Did::Cover(Goal::Thing(t)) => self.go(Page::Thing(t)),
             Did::Cover(Goal::Album(a)) => self.go(Page::Album(a)),
             Did::Cover(Goal::Person(who)) => self.go(Page::Person(who)),
+            Did::Cover(Goal::Memory(id)) => self.go(Page::Memory(id)),
+            Did::Cover(Goal::People) => self.go(Page::People),
+            Did::Cover(Goal::Play(id)) | Did::Edit(Goal::Play(id)) => {
+                let tale = self.state.borrow().memory(&id);
+                if let Some(t) = tale {
+                    self.story.play(self, &t.title, &t.sub, t.items);
+                }
+            }
+            Did::Cover(Goal::Birthday(p)) | Did::Edit(Goal::Birthday(p)) => crate::people::ask_birthday(self, p),
+            Did::Cover(Goal::CleanUp) => self.go(Page::CleanUp),
+            Did::Mark(id, go) => self.mark(id, go),
             Did::Cover(Goal::Folder(f)) => {
                 let Page::Folder(mut at) = self.page.borrow().clone() else { return };
                 at.push(f);
@@ -834,7 +867,7 @@ impl Ui {
             }
             Did::Cover(Goal::Month(y, m)) => {
                 // Months have headings only in the order of the days they were taken.
-                let taken = self.order.last_child().and_then(|b| b.first_child()).and_downcast::<gtk::ToggleButton>();
+                let taken = self.order.first_child().and_then(|l| l.next_sibling()).and_then(|b| b.first_child()).and_downcast::<gtk::ToggleButton>();
                 if let Some(b) = taken {
                     b.set_active(true);
                 }
@@ -929,7 +962,7 @@ impl Ui {
         }
         let mut trail = self.trail.borrow_mut();
         match &page {
-            Page::Thing(_) | Page::Person(_) | Page::Place(_) => trail.push(old),
+            Page::Thing(_) | Page::Person(_) | Page::Place(_) | Page::Memory(_) => trail.push(old),
             Page::Folder(at) if !at.is_empty() => {
                 trail.clear();
                 if self.room.get() == Room::Phone {
@@ -1005,7 +1038,7 @@ impl Ui {
 
     /// Messages come up above what is at the bottom, not over it.
     fn lift(&self) {
-        if self.room.get() == Room::Phone || self.picked.borrow().is_some() {
+        if self.room.get() == Room::Phone || self.actions.is_visible() {
             self.window.add_css_class("above-bar");
         } else {
             self.window.remove_css_class("above-bar");
@@ -1014,10 +1047,11 @@ impl Ui {
 
     fn show_picked(&self) {
         let picked = self.picked.borrow().clone();
-        self.actions.set_visible(picked.is_some());
+        let clean = *self.page.borrow() == Page::CleanUp && self.actions.first_child().is_some();
+        self.actions.set_visible(picked.is_some() || clean);
         self.lift();
         // Both have their place at the bottom.
-        self.orbit.set_visible(self.room.get() == Room::Phone && picked.is_none());
+        self.orbit.set_visible(self.room.get() == Room::Phone && picked.is_none() && !clean);
         if let Some(p) = &picked {
             self.title.set_text(&format!("{} Selected", p.len()));
             let mut child = self.actions.first_child();
@@ -1258,7 +1292,7 @@ impl Ui {
         let page = self.page.borrow();
         let grid = match *page {
             Page::Photos => self.group.get() == Group::All,
-            Page::Search | Page::Videos | Page::Favourites | Page::Trash | Page::Album(_) | Page::Thing(_) | Page::Person(_) | Page::Place(_) | Page::Folder(_) => true,
+            Page::Search | Page::Videos | Page::Favourites | Page::Trash | Page::Album(_) | Page::Thing(_) | Page::Person(_) | Page::Place(_) | Page::Memory(_) | Page::Folder(_) => true,
             _ => false,
         };
         grid && !self.shown().is_empty()
@@ -1365,7 +1399,7 @@ impl Ui {
         self.big.set_text(&title);
         self.big_sub.set_text(&sub);
         self.big_sub.set_visible(!sub.is_empty());
-        self.big_box.set_visible(phone && !picking && !matches!(page, Page::Album(_) | Page::Thing(_) | Page::Person(_) | Page::Place(_)));
+        self.big_box.set_visible(phone && !picking && !matches!(page, Page::Album(_) | Page::Thing(_) | Page::Person(_) | Page::Place(_) | Page::Memory(_)));
         self.window.set_title(Some(&format!("{title} – Yaad")));
         let kids = |b: &gtk::Box| {
             let mut all = Vec::new();
@@ -1438,6 +1472,12 @@ impl Ui {
                 ("Places".into(), if n == 0 { String::new() } else { format!("{n} {}", if n == 1 { "place" } else { "places" }) })
             }
             Page::Place(at) => (crate::places::title(at), n()),
+            Page::CleanUp => ("Clean Up".into(), String::new()),
+            Page::Memories => {
+                let n = state.memories().len();
+                ("Memories".into(), if n == 0 { String::new() } else { format!("{n} {}", if n == 1 { "memory" } else { "memories" }) })
+            }
+            Page::Memory(id) => (state.memory(id).map(|t| t.title).unwrap_or_default(), n()),
             Page::Album(a) => (state.album(*a).map(|a| a.name.clone()).unwrap_or_default(), n()),
             Page::Trash => ("Trash".into(), n()),
             Page::Library => ("Library".into(), String::new()),
@@ -1453,6 +1493,7 @@ impl Ui {
         let live = s.live().count();
         let videos = s.live().filter(|i| i.is_video()).count();
         let loved = s.live().filter(|i| i.photo.favourite).count();
+        let (memories, clean) = (self.settings.borrow().memories, self.settings.borrow().clean);
         let mut all = vec![(
             "Library",
             vec![
@@ -1462,6 +1503,9 @@ impl Ui {
                 ("Folders".to_owned(), "yaad-album-symbolic", Page::Folder(Vec::new()), 0),
             ],
         )];
+        if memories {
+            all[0].1.insert(2, ("Memories".to_owned(), "yaad-memories-symbolic", Page::Memories, s.memories().len()));
+        }
         let mut explore = vec![("People".to_owned(), "yaad-people-symbolic", Page::People, crate::people::covers(&s).len())];
         if self.settings.borrow().places {
             explore.push(("Places".to_owned(), "yaad-place-symbolic", Page::Places, crate::places::count(&s)));
@@ -1472,7 +1516,11 @@ impl Ui {
         }
         all.push(("Explore", explore));
         all.push(("Albums", vec![("All Albums".to_owned(), "yaad-library-symbolic", Page::Albums, s.albums.len())]));
-        all.push(("Tidy", vec![("Trash".to_owned(), "yaad-trash-symbolic", Page::Trash, s.items.len() - live)]));
+        let mut tidy = vec![("Trash".to_owned(), "yaad-trash-symbolic", Page::Trash, s.items.len() - live)];
+        if clean {
+            tidy.insert(0, ("Clean Up".to_owned(), "yaad-stack-symbolic", Page::CleanUp, self.scraps(&s).len()));
+        }
+        all.push(("Tidy", tidy));
         all
     }
 
@@ -1532,7 +1580,7 @@ impl Ui {
         if self.room.get() == Room::Phone {
             clear(&self.others);
             for (head, items) in places {
-                let items: Vec<_> = items.into_iter().filter(|i| i.2 != Page::Photos).collect();
+                let items: Vec<_> = items.into_iter().filter(|i| !matches!(i.2, Page::Photos | Page::Memories)).collect();
                 let title = words(if head == "Library" { "Explore" } else { head }, "kind");
                 if head != "Explore" {
                     title.set_margin_start(32);
@@ -1621,6 +1669,10 @@ impl Ui {
             to.append(&b);
             items.insert(1, ("People", "yaad-people-symbolic", Page::People));
             let mut at = 2;
+            if self.settings.borrow().memories {
+                items.insert(1, ("Memories", "yaad-memories-symbolic", Page::Memories));
+                at += 1;
+            }
             if self.settings.borrow().places {
                 items.insert(at, ("Places", "yaad-place-symbolic", Page::Places));
                 at += 1;
@@ -1629,6 +1681,9 @@ impl Ui {
                 items.insert(at, ("Things", "yaad-text-symbolic", Page::Things));
             }
         } else {
+            if self.settings.borrow().memories {
+                items.push(("Memories", "yaad-memories-symbolic", Page::Memories));
+            }
             items.push(("Library", "yaad-library-symbolic", Page::Library));
         }
         for (name, icon, page) in items {
@@ -1849,7 +1904,9 @@ impl Ui {
         self.action_bar(&page);
         let covers = match &page {
             Page::Things => true,
+            Page::Memories => !self.state.borrow().memories().is_empty(),
             Page::Places => crate::places::count(&self.state.borrow()) > 0,
+            Page::CleanUp => !self.heaps(&self.state.borrow()).is_empty(),
             Page::People => !crate::people::covers(&self.state.borrow()).is_empty(),
             Page::Albums => !self.state.borrow().albums.is_empty() || !self.state.borrow().groups.is_empty(),
             Page::Folder(at) => !self.state.borrow().below(at).is_empty(),
@@ -1904,6 +1961,10 @@ impl Ui {
             }
             Page::Photos => {
                 lines.push(Line::Space(24));
+                let cards = self.highlights();
+                if !cards.is_empty() {
+                    lines.push(Line::Strip { cards });
+                }
                 let months = by(&shown, |i| (i.year, i.month));
                 let front = |l: &[Rc<Item>]| -> Vec<Rc<Item>> {
                     let state = self.state.borrow();
@@ -1972,6 +2033,25 @@ impl Ui {
                     self.covers(&mut lines, covers.collect(), inner, 140, 1.0);
                 }
             }
+            Page::CleanUp => {
+                lines.push(Line::Space(24));
+                for h in self.heaps(&self.state.borrow()) {
+                    lines.push(Line::Heap { title: h.title.into(), sub: h.sub, scraps: h.scraps });
+                }
+            }
+            Page::Memories => {
+                lines.push(Line::Space(24));
+                let tales = self.state.borrow().memories();
+                if let Some(t) = tales.first() {
+                    let sub = format!("{} · {}", t.sub, counted(t.items.iter()));
+                    lines.push(Line::Hero { key: best(&t.items).key.clone(), title: t.title.clone(), sub, id: t.id.clone() });
+                }
+                if tales.len() > 1 {
+                    lines.push(Line::Heading { title: "More Memories".into(), sub: "From your trips, days and people".into(), month: None });
+                    let covers = tales[1..].iter().map(|t| cover(&t.items, t.title.clone(), t.sub.clone(), Goal::Memory(t.id.clone())));
+                    self.covers(&mut lines, covers.collect(), inner, 160, 0.75);
+                }
+            }
             Page::People => {
                 lines.push(Line::Space(24));
                 let state = self.state.borrow();
@@ -2010,7 +2090,7 @@ impl Ui {
                     lines.push(Line::Space(8));
                 }
             }
-            Page::Album(_) | Page::Thing(_) | Page::Person(_) | Page::Place(_) => {
+            Page::Album(_) | Page::Thing(_) | Page::Person(_) | Page::Place(_) | Page::Memory(_) => {
                 let state = self.state.borrow();
                 let album = if let Page::Album(a) = &page { state.album(*a) } else { None };
                 let kind = match album {
@@ -2019,6 +2099,7 @@ impl Ui {
                     Some(_) => "Album".into(),
                     None if matches!(page, Page::Person(_)) => "Person".into(),
                     None if matches!(page, Page::Place(_)) => "Place".into(),
+                    None if matches!(page, Page::Memory(_)) => "Memory".into(),
                     None => "Thing".into(),
                 };
                 let who = if let Page::Person(who) = page { Some(who) } else { None };
@@ -2027,12 +2108,20 @@ impl Ui {
                 if let Some(q) = album.and_then(|a| a.query.as_ref()) {
                     sub = format!("Finds “{q}” · {sub}");
                 }
+                let tale = if let Page::Memory(id) = &page { state.memory(id) } else { None };
+                if let Some(t) = &tale {
+                    sub = format!("{} · {sub}", t.sub);
+                }
                 lines.push(Line::Detail {
                     key: face.unwrap_or_else(|| best(&shown).key.clone()),
                     kind,
                     title: self.titles(&page).0,
                     sub,
-                    edit: who.map(Goal::Person).or(album.map(|a| Goal::Album(a.id))),
+                    edit: who.map(Goal::Person).or(album.map(|a| Goal::Album(a.id))).or(tale.map(|t| Goal::Play(t.id))),
+                    more: match who {
+                        Some(Who::Named(p)) => Some((crate::people::birthday(&state, p), Goal::Birthday(p))),
+                        _ => None,
+                    },
                 });
                 drop(state);
                 self.wall(&mut lines, &shown, inner, &[], None);
@@ -2053,6 +2142,80 @@ impl Ui {
         if self.fresh.take() {
             self.grid.top();
         }
+    }
+
+    /// What wants a look today.
+    fn highlights(&self) -> Vec<Card> {
+        if !self.settings.borrow().highlights || self.picked.borrow().is_some() {
+            return Vec::new();
+        }
+        let state = self.state.borrow();
+        let mut out = Vec::new();
+        if self.settings.borrow().memories {
+            for t in state.memories().iter().filter(|t| t.birthday) {
+                out.push(Card { key: best(&t.items).key.clone(), kind: "Birthday today".into(), title: t.title.clone(), sub: "Play the memory".into(), goal: Goal::Play(t.id.clone()) });
+            }
+        }
+        if let Some(Line::Ask { faces, name, .. }) = crate::people::ask(&state) {
+            out.push(Card { key: faces[1].clone(), kind: "People".into(), title: format!("Is this also {name}?"), sub: "A face to name".into(), goal: Goal::People });
+        }
+        if self.settings.borrow().clean {
+            let scraps = self.scraps(&state);
+            if let Some(first) = scraps.first() {
+                let title = format!("{} to check", counted(scraps.iter()));
+                out.push(Card { key: first.key.clone(), kind: "Clean Up".into(), title, sub: "Similar or blurry".into(), goal: Goal::CleanUp });
+            }
+        }
+        out
+    }
+
+    /// What could go, with what the person has said about it.
+    fn heaps(&self, state: &State) -> Vec<Heap> {
+        let mut heaps = state.heaps().to_vec();
+        let marks = self.marks.borrow();
+        for s in heaps.iter_mut().flat_map(|h| &mut h.scraps) {
+            s.go = marks.get(&s.item.id()).copied().unwrap_or(s.go);
+        }
+        heaps
+    }
+
+    /// The photos that go when nobody says more.
+    fn scraps(&self, state: &State) -> Vec<Rc<Item>> {
+        self.heaps(state).into_iter().flat_map(|h| h.scraps).filter(|s| s.go).map(|s| s.item).collect()
+    }
+
+    fn mark(self: &Rc<Self>, id: i64, go: bool) {
+        self.marks.borrow_mut().insert(id, go);
+        self.navigation();
+        self.clean_bar();
+    }
+
+    /// How much goes, and the button for it.
+    fn clean_bar(self: &Rc<Self>) {
+        clear(&self.actions);
+        let scraps = self.scraps(&self.state.borrow());
+        let bytes: u64 = scraps.iter().map(|i| i.bytes()).sum();
+        let sum = words(&format!("{}, {}", counted(scraps.iter()), glib::format_size(bytes)), "name");
+        sum.set_hexpand(true);
+        sum.set_margin_start(16);
+        self.actions.append(&sum);
+        let button = gtk::Button::builder().label("Move to Trash").css_classes(["suggested-action"]).build();
+        let me = self.clone();
+        button.connect_clicked(move |_| {
+            // Those that stay are not asked about again.
+            let (go, stay): (Vec<_>, Vec<_>) = me.heaps(&me.state.borrow()).into_iter().filter(|h| h.scraps.iter().any(|s| s.go)).flat_map(|h| h.scraps).partition(|s| s.go);
+            let ids = |all: Vec<Scrap>| all.iter().map(|s| s.item.id()).collect::<Vec<_>>();
+            let stay = ids(stay);
+            let kept = me.lib.borrow_mut().set_kept(&stay, true);
+            if let Err(e) = kept {
+                return me.say(&format!("That couldn't be saved: {e}"), None::<fn(&Rc<Ui>)>);
+            }
+            me.state.borrow_mut().touch(&stay, |p| p.kept = true);
+            me.marks.borrow_mut().clear();
+            me.trash(ids(go));
+        });
+        self.actions.append(&button);
+        self.actions.set_visible(!scraps.is_empty() && *self.page.borrow() == Page::CleanUp);
     }
 
     fn wall(&self, lines: &mut Vec<Line>, items: &[Rc<Item>], width: i32, chips: &[yaad_query::Chip], scene: Option<String>) {
@@ -2171,6 +2334,13 @@ impl Ui {
 
     /// What can be done with the selected photos.
     fn action_bar(self: &Rc<Self>, page: &Page) {
+        if *page == Page::CleanUp {
+            self.clean_bar();
+            if !self.actions.is_visible() {
+                clear(&self.actions);
+            }
+            return;
+        }
         clear(&self.actions);
         let phone = self.room.get() == Room::Phone;
         let make = |name: &str, icon: &str, class: &str| {
@@ -2258,6 +2428,8 @@ impl Ui {
                 "The photos you like, all in one place.".into(),
                 &["Open a photo you love", "Select the heart", "Come back here to see them all"],
             ),
+            Page::CleanUp => ("All Tidy", "Yaad looks again when you add photos.".into(), &[]),
+            Page::Memories => ("No Memories Yet", "Yaad makes short stories of your trips, full days and people. They come as your library grows.".into(), &[]),
             Page::Places => (
                 "No Places Yet",
                 "Photos that know where they were taken show here on a map. Phones can save that with each photo. For other photos, you can say it yourself:".into(),
@@ -2412,7 +2584,7 @@ fn here(row: &gtk::ListBoxRow) {
 
 /// Is it one of the places in a phone's bar?
 fn root(page: &Page) -> bool {
-    matches!(page, Page::Photos | Page::Search | Page::Library)
+    matches!(page, Page::Photos | Page::Search | Page::Memories | Page::Library)
 }
 
 fn icon_of(kind: yaad_query::Kind) -> &'static str {
