@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use gtk::prelude::TextureExt;
@@ -11,9 +12,10 @@ use gtk::{gdk, glib};
 
 pub const SIZE: u32 = 512;
 /// For photos that are shown larger than that.
-const LARGE: u32 = 1024;
-/// Bytes of textures kept in memory: several screens' worth.
-const KEEP: usize = 160 << 20;
+const LARGE: [u32; 2] = [1024, 2048];
+/// Windows full of pictures kept in memory, and the bytes that may take.
+const WINDOWS: usize = 12;
+const KEEP: std::ops::RangeInclusive<usize> = (32 << 20)..=(192 << 20);
 /// Pictures waited for. Older wishes have scrolled away.
 const QUEUE: usize = 300;
 
@@ -55,6 +57,7 @@ pub struct Thumbs {
     ready: RefCell<HashMap<Copy, (gdk::MemoryTexture, u64)>>,
     waiting: RefCell<HashMap<Copy, Vec<(Slot, u64)>>>,
     clock: Cell<u64>,
+    keep: Cell<usize>,
 }
 
 impl Thumbs {
@@ -95,6 +98,7 @@ impl Thumbs {
             ready: RefCell::default(),
             waiting: RefCell::default(),
             clock: Cell::new(1),
+            keep: Cell::new(*KEEP.start()),
         });
         let weak = Rc::downgrade(&me);
         glib::spawn_future_local(async move {
@@ -143,8 +147,13 @@ impl Thumbs {
         queue.retain(|(c, _)| *c != copy);
         queue.push((copy, seen));
         if queue.len() > QUEUE {
-            let (old, _) = queue.remove(0);
-            waiting.remove(&old);
+            // The oldest that nobody waits for any more. A large screen can
+            // show more small pictures than that.
+            let wanted = |c: &Copy| waiting.get(c).is_some_and(|w| w.iter().any(|(s, asked)| s.want.get() == *asked));
+            if let Some(at) = queue.iter().position(|(c, _)| !wanted(c)) {
+                let (old, _) = queue.remove(at);
+                waiting.remove(&old);
+            }
         }
         self.jobs.1.notify_one();
     }
@@ -168,6 +177,11 @@ impl Thumbs {
     pub fn hide(&self, slot: &Slot) {
         self.done(slot);
         slot.picture.set_paintable(gdk::Paintable::NONE);
+    }
+
+    /// The window has this many pixels.
+    pub fn fit(&self, pixels: usize) {
+        self.keep.set((pixels * 3 * WINDOWS).clamp(*KEEP.start(), *KEEP.end()));
     }
 
     /// Nobody sees the window, or the system is short of memory.
@@ -202,13 +216,14 @@ impl Thumbs {
         ready.insert(copy, (texture, now));
         let bytes = |t: &gdk::MemoryTexture| t.width() as usize * t.height() as usize * 3;
         let mut used: usize = ready.values().map(|v| bytes(&v.0)).sum();
-        if used > KEEP {
+        let keep = self.keep.get();
+        if used > keep {
             // The oldest go, until a fifth is free.
             let mut ages: Vec<(u64, usize)> = ready.values().map(|v| (v.1, bytes(&v.0))).collect();
             ages.sort_unstable();
             let mut cut = 0;
             for (age, size) in ages {
-                if used <= KEEP / 5 * 4 {
+                if used <= keep / 5 * 4 {
                     break;
                 }
                 (cut, used) = (age, used - size);
@@ -229,7 +244,8 @@ fn first(cache: &Path, (key, size): &Copy) -> Option<gdk::MemoryTexture> {
 
 /// How large the copy in the cache is. A little small does no harm.
 fn side((w, h): &Size) -> u32 {
-    if *w.max(h) > SIZE * 5 / 4 { LARGE } else { SIZE }
+    let enough = |s: &u32| *w.max(h) <= s * 5 / 4;
+    [SIZE, LARGE[0]].into_iter().find(enough).unwrap_or(LARGE[1])
 }
 
 /// Made for its place: no more memory than it fills on the screen, and
@@ -247,14 +263,33 @@ fn to_texture(img: yaad_thumb::Pixels) -> gdk::MemoryTexture {
     gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8, &bytes, w as usize * 3)
 }
 
-/// A photo with this many pixels on its long side, made on another thread:
-/// as the camera shows it, or developed from what the sensor saw.
-pub async fn large(path: String, side: u32, develop: bool) -> Option<gdk::MemoryTexture> {
+/// A photo with this many pixels on its long side: as the camera shows it, or
+/// developed from what the sensor saw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fine {
+    pub key: Key,
+    pub side: u32,
+    pub develop: bool,
+}
+
+/// Made on another thread. `None` if it's no use any more: somebody who holds
+/// an arrow key goes past many photos, and those needn't be read.
+pub async fn large(what: Fine, early: bool) -> Option<Option<gdk::MemoryTexture>> {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    // Two at a time. The next one doesn't wait for one that takes long.
+    static TURNS: [Mutex<()>; 2] = [Mutex::new(()), Mutex::new(())];
+    let mine = LAST.fetch_add(u64::from(!early), Ordering::Relaxed) + u64::from(!early);
     let (send, done) = async_channel::bounded(1);
     std::thread::spawn(move || {
-        let texture = if develop { crate::photo::develop } else { crate::photo::make }(path.as_ref(), side);
-        let texture = texture.ok().map(to_texture);
-        let _ = send.send_blocking(texture);
+        if early {
+            crate::gentle::background();
+        }
+        let _turn = TURNS[(mine % 2) as usize].lock().unwrap_or_else(|e| e.into_inner());
+        if LAST.load(Ordering::Relaxed) != mine {
+            return;
+        }
+        let how = if what.develop { crate::photo::develop } else { crate::photo::make };
+        let _ = send.send_blocking(how(what.key.0.as_ref(), what.side).ok().map(to_texture));
     });
-    done.recv().await.ok().flatten()
+    done.recv().await.ok()
 }

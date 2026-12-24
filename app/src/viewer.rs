@@ -8,12 +8,10 @@ use gtk::glib;
 
 use crate::grid::words;
 use crate::state::{Item, Page};
-use crate::thumbs::{Slot, Thumbs, large};
+use crate::thumbs::{Fine, Slot, Thumbs, large};
 use crate::ui::{Space, Ui, clear};
 use crate::wrap::Wrap;
 
-/// Enough for a photo as large as the window.
-const SCREEN: u32 = 2560;
 /// Enough to read small print, and not more than graphics cards can take.
 const FINEST: u32 = 8192;
 
@@ -43,6 +41,12 @@ pub struct Viewer {
     bin: Cell<bool>,
     /// The long side of what is shown, in pixels.
     fine: Cell<u32>,
+    /// The last few photos, and one that may be next, ready to show.
+    ready: RefCell<Vec<(Fine, gtk::gdk::MemoryTexture)>>,
+    coming: RefCell<Vec<Fine>>,
+    /// Which way the person goes through the photos, if they do.
+    way: Cell<isize>,
+    since: Cell<std::time::Instant>,
     ui: RefCell<Weak<Ui>>,
     thumbs: Rc<Thumbs>,
     list: RefCell<Vec<i64>>,
@@ -152,6 +156,10 @@ impl Viewer {
             root, side, title, sub, slot, sight, percent,
             zoom: Cell::new(1.0), kinds, kind: Cell::default(), busy, film, film_scroll, panel, panel_scroll, heart, info, delete, restore,
             bin: Cell::default(),
+            ready: RefCell::default(),
+            coming: RefCell::default(),
+            way: Cell::new(0),
+            since: Cell::new(std::time::Instant::now()),
             fine: Cell::default(),
             ui: RefCell::default(),
             thumbs,
@@ -178,9 +186,11 @@ impl Viewer {
         on(&me.info, |v| v.details());
         let twice = gtk::GestureClick::new();
         let weak = Rc::downgrade(&me);
-        twice.connect_pressed(move |_, n, _, _| {
+        twice.connect_pressed(move |_, n, x, y| {
             if let Some(v) = weak.upgrade().filter(|_| n == 2) {
-                v.zoom_to(if v.zoom.get() > 1.0 { 1.0 } else { 2.5 });
+                // To the photo's own pixels, if it has clearly more than fit.
+                let own = 1.0 / v.whole();
+                v.zoom_at(if v.zoom.get() > 1.0 { 1.0 } else if own > 1.5 { own } else { 2.5 }, Some((x, y)));
             }
         });
         me.sight.add_controller(twice);
@@ -256,15 +266,28 @@ impl Viewer {
 
     /// 1 is the whole photo. The middle stays in the middle.
     fn zoom_to(&self, to: f64) {
+        self.zoom_at(to, None);
+    }
+
+    /// How many pixels of the screen a pixel of the photo gets when all of it
+    /// is in the window.
+    fn whole(&self) -> f64 {
         let (w, h) = (f64::from(self.sight.width()), f64::from(self.sight.height()));
-        // 100% is one pixel of the photo on one pixel of the screen.
         let (wide, tall) = self.now.get().and_then(|id| {
             let ui = self.ui()?;
             let item = self.version(ui.state.borrow().get(id)?);
             let f = &item.photo.file;
             Some((f64::from(f.width.max(1)), f64::from(f.height.max(1))))
         }).unwrap_or((1.0, 1.0));
-        let whole = (w / wide).min(h / tall).max(0.0001) * f64::from(self.sight.scale_factor());
+        (w / wide).min(h / tall).max(0.0001) * crate::look::scale(&self.sight)
+    }
+
+    /// Zoom, and keep this point of the window where it is.
+    fn zoom_at(&self, to: f64, point: Option<(f64, f64)>) {
+        let (w, h) = (f64::from(self.sight.width()), f64::from(self.sight.height()));
+        let point = point.unwrap_or((w / 2.0, h / 2.0));
+        // 100% is one pixel of the photo on one pixel of the screen.
+        let whole = self.whole();
         let to = to.clamp(1.0, (1.0 / whole).max(5.0));
         let by = to / self.zoom.replace(to);
         self.percent.set_text(&if to > 1.0 { format!("{}%", (to * whole * 100.0).round()) } else { "Fit".into() });
@@ -276,10 +299,10 @@ impl Viewer {
         } else {
             self.slot.picture.set_size_request(-1, -1);
         }
-        for (a, page) in [(self.sight.hadjustment(), w), (self.sight.vadjustment(), h)] {
-            let middle = (a.value() + page / 2.0) * by;
+        for (a, page, at) in [(self.sight.hadjustment(), w, point.0), (self.sight.vadjustment(), h, point.1)] {
+            let on = (a.value() + at) * by;
             a.set_upper((page * to).max(page));
-            a.set_value(middle - page / 2.0);
+            a.set_value(on - at);
         }
     }
 
@@ -311,16 +334,34 @@ impl Viewer {
 
     pub fn close(&self) {
         self.now.set(None);
+        self.way.set(0);
+        self.ready.borrow_mut().clear();
         self.wait(false);
         self.root.set_visible(false);
         self.slot.picture.set_paintable(gtk::gdk::Paintable::NONE);
     }
 
     fn step(self: &Rc<Self>, by: isize) {
-        let list = self.list.borrow().clone();
-        let Some(at) = list.iter().position(|i| Some(*i) == self.now.get()) else { return };
-        let to = (at as isize + by).rem_euclid(list.len() as isize);
-        self.show(list[to as usize]);
+        self.way.set(by);
+        if let Some(id) = self.beside(by) {
+            self.show(id);
+        }
+    }
+
+    /// The photo that is this many steps from the one that is shown.
+    fn beside(&self, by: isize) -> Option<i64> {
+        let list = self.list.borrow();
+        let at = list.iter().position(|i| Some(*i) == self.now.get())?;
+        list.get((at as isize + by).rem_euclid(list.len() as isize) as usize).copied()
+    }
+
+    /// Enough pixels for a photo that fills the screen the window is on.
+    fn screen(&self) -> u32 {
+        let on = self.root.native().and_then(|n| n.surface()).and_then(|s| {
+            let at = self.root.display().monitor_at_surface(&s)?.geometry();
+            Some((f64::from(at.width().max(at.height())) * s.scale()).ceil() as u32)
+        });
+        on.map_or(2560, |long| long.clamp(1280, FINEST))
     }
 
     fn favourite(self: &Rc<Self>) {
@@ -382,7 +423,7 @@ impl Viewer {
         // The small copy is there at once; the large one takes a moment.
         self.thumbs.show(&self.slot, &item.key, (0, 0));
         self.slot.picture.set_alternative_text(Some(&item.says()));
-        self.load(SCREEN);
+        self.load(self.screen());
         self.tell(&ui, &item);
         self.tabs(&item);
         self.strip(&ui, id);
@@ -426,7 +467,7 @@ impl Viewer {
     fn turn_to(&self, kind: usize) {
         if self.kind.replace(kind) != kind {
             self.fine.set(0);
-            self.load(if self.zoom.get() > 1.0 { FINEST } else { SCREEN });
+            self.load(if self.zoom.get() > 1.0 { FINEST } else { self.screen() });
         }
     }
 
@@ -442,30 +483,84 @@ impl Viewer {
             return;
         }
         self.fine.set(side.min(long));
+        self.since.set(std::time::Instant::now());
+        let want = Fine { key, side: side.min(long), develop };
+        let ready = self.ready.borrow().iter().find(|r| r.0 == want).map(|r| r.1.clone());
+        if ready.is_some() {
+            return self.present(&want, ready);
+        }
         self.wait(develop);
-        let start = std::time::Instant::now();
+        self.fetch(want, false);
+    }
+
+    /// Have a photo made, unless that is happening already. `early`: nobody
+    /// has asked for it yet.
+    fn fetch(&self, want: Fine, early: bool) {
+        let Some(ui) = self.ui().filter(|_| !self.coming.borrow().contains(&want)) else { return };
+        self.coming.borrow_mut().push(want.clone());
         glib::spawn_future_local(async move {
-            let texture = large(key.0, side, develop).await;
+            let made = large(want.clone(), early).await;
             let v = &ui.viewer;
-            let same = v.now.get() == Some(id) && v.kind.get() == kind;
-            if same && v.fine.get() == side.min(long) {
-                v.wait(false);
-                if texture.is_none() && develop {
-                    ui.say("This RAW file can’t be developed", None::<fn(&Rc<Ui>)>);
-                    if let Some(b) = v.kinds.first_child().and_downcast::<gtk::ToggleButton>() {
-                        b.set_active(true);
-                    }
+            v.coming.borrow_mut().retain(|w| *w != want);
+            let Some(texture) = made else {
+                // Its turn never came. Is it wanted after all?
+                if v.wants(&want) {
+                    v.fetch(want, false);
                 }
+                return;
+            };
+            // Not one with all its pixels: that takes too much memory.
+            if let Some(t) = texture.clone().filter(|_| v.now.get().is_some() && want.side <= v.screen()) {
+                let mut ready = v.ready.borrow_mut();
+                ready.truncate(2);
+                ready.insert(0, (want.clone(), t));
             }
-            // A finer one may have been asked for since.
-            if let Some(t) = texture.filter(|_| same && v.fine.get() == side.min(long)) {
-                v.thumbs.done(&v.slot);
-                v.slot.picture.set_paintable(Some(&t));
-                if side == SCREEN {
-                    crate::times::say("open", start);
-                }
-            }
+            v.present(&want, texture);
         });
+    }
+
+    /// Is this what has to be on the screen now? A finer one, or another
+    /// photo, may have been asked for since.
+    fn wants(&self, f: &Fine) -> bool {
+        let Some((ui, id)) = self.ui().zip(self.now.get()) else { return false };
+        let state = ui.state.borrow();
+        let item = state.get(id).map(|i| self.version(i));
+        let develop = self.kind.get() > 0 && item.as_ref().is_some_and(|i| i.is_raw());
+        item.is_some_and(|i| i.key == f.key) && develop == f.develop && self.fine.get() == f.side
+    }
+
+    fn present(&self, f: &Fine, texture: Option<gtk::gdk::MemoryTexture>) {
+        if !self.wants(f) {
+            return;
+        }
+        self.wait(false);
+        if let Some(t) = texture {
+            self.thumbs.done(&self.slot);
+            self.slot.picture.set_paintable(Some(&t));
+            if self.zoom.get() <= 1.0 {
+                crate::times::say("open", self.since.get());
+                self.ahead();
+            }
+        } else if let Some(ui) = self.ui().filter(|_| f.develop) {
+            ui.say("This RAW file can’t be developed", None::<fn(&Rc<Ui>)>);
+            if let Some(b) = self.kinds.first_child().and_downcast::<gtk::ToggleButton>() {
+                b.set_active(true);
+            }
+        }
+    }
+
+    /// Somebody who goes from photo to photo wants the next one soon.
+    fn ahead(&self) {
+        if self.way.get() == 0 || crate::gentle::resting() {
+            return;
+        }
+        let (Some(ui), Some(id)) = (self.ui(), self.beside(self.way.get())) else { return };
+        let Some(item) = ui.state.borrow().get(id).cloned() else { return };
+        let f = &item.photo.file;
+        let want = Fine { key: item.key.clone(), side: self.screen().min(f.width.max(f.height)), develop: false };
+        if !self.ready.borrow().iter().any(|r| r.0 == want) {
+            self.fetch(want, true);
+        }
     }
 
     fn wait(&self, on: bool) {
@@ -507,7 +602,9 @@ impl Viewer {
         let name = std::path::Path::new(&item.key.0).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let place = item.places.first().cloned();
         self.title.set_text(place.as_deref().unwrap_or(&name));
-        self.sub.set_text(&format!("{}, {}", item.date(), item.time()));
+        // A phone has no room for the time. The details have it.
+        let time = if self.phone.get() { String::new() } else { format!(", {}", crate::look::clock(item.time())) };
+        self.sub.set_text(&(item.date() + &time));
         let loved = item.photo.favourite;
         self.heart.set_icon_name(if loved { "yaad-heart-full-symbolic" } else { "yaad-heart-symbolic" });
         self.heart.set_tooltip_text(Some(if loved { "Remove From Favourites (F)" } else { "Favourite (F)" }));
@@ -583,7 +680,7 @@ impl Viewer {
             to.append(&b);
         };
         let when = section("Date and Place");
-        fact(&when, "yaad-time-symbolic", &format!("{} at {}", item.date(), item.time()), "");
+        fact(&when, "yaad-time-symbolic", &format!("{} at {}", item.date(), crate::look::clock(item.time())), "");
         if let Some((lat, lon)) = item.photo.file.place {
             let spot = format!(
                 "{:.4}° {}, {:.4}° {}",

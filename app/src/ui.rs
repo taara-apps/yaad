@@ -380,6 +380,19 @@ impl Ui {
             }
             glib::Propagation::Proceed
         });
+        // To a screen with larger or smaller pixels.
+        let me = Rc::downgrade(&ui);
+        ui.window.connect_realize(move |w| {
+            let me = me.clone();
+            w.surface().inspect(|s| {
+                s.connect_scale_notify(move |_| {
+                    if let Some(me) = me.upgrade() {
+                        me.grid.renew();
+                        me.later();
+                    }
+                });
+            });
+        });
 
         let me = ui.clone();
         ruler.connect_resize(move |_, w, _| {
@@ -1716,6 +1729,8 @@ impl Ui {
             return;
         }
         let inner = width - 2 * self.side();
+        let scale = crate::look::scale(&self.window);
+        self.thumbs.fit((f64::from(width) * f64::from(self.pages.height()) * scale * scale) as usize);
         let mut lines = Vec::new();
         let group = self.group.get();
         self.show_group();

@@ -1,7 +1,8 @@
 //! Taara's colours, typeface and icons. They come with Yaad: nothing has to
 //! be installed, and other apps don't see them.
 
-use gtk::{gdk, glib};
+use gtk::prelude::*;
+use gtk::{gdk, gio, glib};
 
 const STYLE: &str = include_str!("../data/style.css");
 const LIGHT: &str = include_str!("../data/light.css");
@@ -120,6 +121,27 @@ fn add_font(path: &std::path::Path) {
     }
 }
 
+
+/// Pixels for each point. Not always a whole number, as GTK's own
+/// `scale_factor` is: many screens have 1.25 or 1.5.
+pub fn scale(w: &impl IsA<gtk::Widget>) -> f64 {
+    let surface = w.native().and_then(|n| n.surface());
+    surface.map_or_else(|| f64::from(w.scale_factor()), |s| s.scale())
+}
+
+/// `20:31`, or `8:31 PM` if the system shows it like that.
+pub fn clock(time: &str) -> String {
+    let schema = gio::SettingsSchemaSource::default().and_then(|s| s.lookup("org.gnome.desktop.interface", true));
+    let half = schema.is_some_and(|s| {
+        s.has_key("clock-format") && gio::Settings::new("org.gnome.desktop.interface").string("clock-format") == "12h"
+    });
+    if half { half_day(time) } else { time.to_owned() }
+}
+
+fn half_day(time: &str) -> String {
+    let Some((h, m)) = time.split_once(':').and_then(|(h, m)| Some((h.parse::<u32>().ok()?, m))) else { return time.to_owned() };
+    format!("{}:{m} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" })
+}
 #[cfg(test)]
 mod tests {
     #[test]

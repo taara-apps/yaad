@@ -287,8 +287,7 @@ impl Grid {
     /// stay where they are.
     pub fn set(&self, lines: Vec<Line>, side: i32) {
         if self.side.replace(side) != side {
-            self.lines.borrow_mut().clear();
-            self.store.remove_all();
+            self.renew();
         }
         let (start, cut, new) = {
             let old = self.lines.borrow();
@@ -303,6 +302,12 @@ impl Grid {
         if cut > 0 || !new.is_empty() {
             self.store.splice(start as u32, cut as u32, &new);
         }
+    }
+
+    /// Make everything anew: the screen has other pixels now.
+    pub fn renew(&self) {
+        self.lines.borrow_mut().clear();
+        self.store.remove_all();
     }
 
     /// Back to the first line.
@@ -537,7 +542,8 @@ impl Grid {
     fn picture(&self, key: Option<&Key>, width: i32, height: i32) -> gtk::Overlay {
         let slot = Slot::new(gtk::ContentFit::Cover);
         if let Some(key) = key {
-            let pixels = |points: i32| (points * self.view.scale_factor()).max(1) as u32;
+            let scale = crate::look::scale(&self.view);
+            let pixels = |points: i32| (f64::from(points) * scale).round().max(1.0) as u32;
             let size = (pixels(width), pixels(height));
             self.fresh.borrow_mut().push(Picture { slot: slot.clone(), key: key.clone(), size });
         }
