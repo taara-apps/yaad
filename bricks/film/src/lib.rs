@@ -1,0 +1,165 @@
+//! Takes a picture out of a video, and says how large and how long it is.
+//! GStreamer does the work, with what is on the computer. A broken video can
+//! make a decoder crash or wait for ever: call this in a program of its own.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use gst::prelude::*;
+
+pub struct Look {
+    /// Upright, as it is shown.
+    pub width: u32,
+    pub height: u32,
+    pub seconds: f64,
+    /// Its picture: width, height, and three bytes for each pixel.
+    pub picture: (u32, u32, Vec<u8>),
+}
+
+/// The first picture, or a later one if that is only dark, with at most `size`
+/// pixels on its long side.
+pub fn look(path: &Path, size: u32, patience: Duration) -> Result<Look, String> {
+    let bad = |e: &dyn std::fmt::Display| e.to_string();
+    gst::init().map_err(|e| bad(&e))?;
+    let until = Instant::now() + patience;
+    // Made small first: turning and changing the colours is less work then.
+    let line = gst::parse::launch(&format!(
+        "uridecodebin name=from \
+         ! videoconvert name=into ! videoscale \
+         ! video/x-raw,width=[1,{size}],height=[1,{size}],pixel-aspect-ratio=1/1 \
+         ! videoflip video-direction=auto ! videoconvert \
+         ! appsink name=to sync=false max-buffers=1 caps=video/x-raw,format=RGB"
+    ))
+    .map_err(|e| bad(&e))?
+    .downcast::<gst::Pipeline>()
+    .map_err(|_| "no pipeline")?;
+    let _end = End(line.clone());
+    let part = |name| line.by_name(name).ok_or("a part of GStreamer is missing");
+    let (from, into) = (part("from")?, part("into")?);
+    let to = part("to")?.downcast::<gst_app::AppSink>().map_err(|_| "no way out")?;
+    let path = path.canonicalize().map_err(|e| bad(&e))?;
+    from.set_property("uri", gst::glib::filename_to_uri(path, None).map_err(|e| bad(&e))?.as_str());
+    // A video with nothing to see would keep it waiting.
+    let blind = Arc::new(AtomicBool::new(false));
+    let (is, pad) = (blind.clone(), into.static_pad("sink").ok_or("no way in")?);
+    let seen = pad.clone();
+    from.connect_no_more_pads(move |_| is.store(!seen.is_linked(), Ordering::Relaxed));
+
+    let bus = line.bus().ok_or("no bus")?;
+    let wait = || {
+        while Instant::now() < until {
+            use gst::MessageView::{AsyncDone, Error};
+            if blind.load(Ordering::Relaxed) {
+                return Err("there is no picture in it".to_owned());
+            }
+            let Some(m) = bus.timed_pop(gst::ClockTime::from_mseconds(50)) else { continue };
+            match m.view() {
+                AsyncDone(_) => return Ok(()),
+                Error(e) => return Err(e.error().to_string()),
+                _ => {}
+            }
+        }
+        Err("it takes too long".to_owned())
+    };
+    line.set_state(gst::State::Paused).map_err(|e| bad(&e)).or_else(|e| wait().and(Err(e)))?;
+    wait()?;
+    let long = line.query_duration::<gst::ClockTime>();
+    let mut picture = shot(&to)?;
+    if dark(&picture.2)
+        && let Some(long) = long
+    {
+        let flags = gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT | gst::SeekFlags::SNAP_AFTER;
+        if line.seek_simple(flags, long / 3).is_ok()
+            && wait().is_ok()
+            && let Ok(later) = shot(&to)
+            && !dark(&later.2)
+        {
+            picture = later;
+        }
+    }
+    let caps = pad.current_caps().ok_or("it has no size")?;
+    let caps = caps.structure(0).ok_or("it has no size")?;
+    let side = |name| caps.get::<i32>(name).ok().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0).ok_or("it has no size");
+    let (mut width, mut height) = (side("width")?, side("height")?);
+    if let Ok(p) = caps.get::<gst::Fraction>("pixel-aspect-ratio") {
+        width = (f64::from(width) * f64::from(p.numer()) / f64::from(p.denom().max(1))).round() as u32;
+    }
+    if (width > height) != (picture.0 > picture.1) && picture.0 != picture.1 {
+        std::mem::swap(&mut width, &mut height);
+    }
+    Ok(Look { width, height, seconds: long.map_or(0.0, |l| l.mseconds() as f64 / 1000.0), picture })
+}
+
+struct End(gst::Pipeline);
+
+impl Drop for End {
+    fn drop(&mut self) {
+        let _ = self.0.set_state(gst::State::Null);
+    }
+}
+
+fn shot(to: &gst_app::AppSink) -> Result<(u32, u32, Vec<u8>), String> {
+    let s = to.try_pull_preroll(gst::ClockTime::from_seconds(5)).ok_or("there is no picture in it")?;
+    let caps = s.caps().and_then(|c| c.structure(0)).ok_or("no size")?;
+    let side = |name| caps.get::<i32>(name).ok().and_then(|n| usize::try_from(n).ok()).ok_or("no size");
+    let (w, h) = (side("width")?, side("height")?);
+    let map = s.buffer().and_then(|b| b.map_readable().ok()).ok_or("no picture")?;
+    // GStreamer fills each line up to a multiple of four.
+    let line = (w * 3).next_multiple_of(4);
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        rgb.extend(map.get(y * line..y * line + w * 3).ok_or("too few pixels")?);
+    }
+    Ok((w as u32, h as u32, rgb))
+}
+
+/// Nearly black, as many films begin.
+fn dark(rgb: &[u8]) -> bool {
+    rgb.iter().map(|b| u64::from(*b)).sum::<u64>() < 24 * rgb.len() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two seconds of black, then two of green, 300 pixels wide.
+    fn film(at: &Path) -> bool {
+        gst::init().unwrap();
+        let line = gst::parse::launch(&format!(
+            "concat name=c ! videoconvert ! jpegenc ! avimux ! filesink location={} \
+             videotestsrc pattern=black num-buffers=20 ! video/x-raw,width=300,height=200,framerate=10/1 ! c. \
+             videotestsrc pattern=green num-buffers=20 ! video/x-raw,width=300,height=200,framerate=10/1 ! c.",
+            at.display()
+        ));
+        // Not every computer has the parts to make one.
+        let Ok(line) = line else { return false };
+        line.set_state(gst::State::Playing).unwrap();
+        let end = line.bus().unwrap().timed_pop_filtered(
+            gst::ClockTime::from_seconds(20),
+            &[gst::MessageType::Eos, gst::MessageType::Error],
+        );
+        line.set_state(gst::State::Null).unwrap();
+        end.is_some_and(|m| m.type_() == gst::MessageType::Eos)
+    }
+
+    #[test]
+    fn takes_a_picture_that_shows_something() {
+        let dir = std::env::temp_dir().join(format!("yaad-film-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (good, junk) = (dir.join("a film.avi"), dir.join("junk.mp4"));
+        std::fs::write(&junk, b"hello").unwrap();
+        if film(&good) {
+            let l = look(&good, 90, Duration::from_secs(10)).unwrap();
+            assert_eq!((l.width, l.height), (300, 200));
+            assert!((l.seconds - 4.0).abs() < 0.2, "{}", l.seconds);
+            let (w, h, rgb) = l.picture;
+            assert_eq!((w, h, rgb.len()), (90, 60, 90 * 60 * 3));
+            assert!(rgb[1] > 200 && rgb[0] < 60, "green, not black: {:?}", &rgb[..3]);
+        }
+        assert!(look(&junk, 90, Duration::from_secs(10)).is_err());
+        assert!(look(&dir.join("none.mp4"), 90, Duration::from_secs(10)).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

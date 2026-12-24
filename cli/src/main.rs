@@ -9,6 +9,7 @@ const HELP: &str = "Yaad's bricks, one at a time.
 
   yaad-brick scan FOLDER            the photos in it: date, size, camera, file
   yaad-brick thumb PHOTO SIZE TO    a small upright JPEG copy
+  yaad-brick film VIDEO SIZE TO     a picture out of a video, and how long it is
   yaad-brick develop RAW SIZE TO    a JPEG from what the sensor saw
   yaad-brick look PHOTO             its colours and sharpness, without a model
   yaad-brick layout WIDTH SHAPE…    where photos go; a shape is width / height
@@ -71,6 +72,13 @@ fn run(args: &[&str]) -> Result<(), String> {
         ["thumb", photo, size, to] => {
             let size = size.parse().ok().filter(|s| *s > 0).ok_or("SIZE is a number of pixels.")?;
             yaad_thumb::save(&make(photo, size)?, Path::new(to))?;
+        }
+        ["film", video, size, to] => {
+            let size = size.parse().ok().filter(|s| *s > 0).ok_or("SIZE is a number of pixels.")?;
+            let film = yaad_film::look(Path::new(video), size, Duration::from_secs(12))?;
+            let (w, h, rgb) = film.picture;
+            yaad_thumb::save(&yaad_thumb::Pixels::from_raw(w, h, rgb).ok_or("no picture")?, Path::new(to))?;
+            println!("{}×{}, {} s", film.width, film.height, film.seconds);
         }
         ["develop", photo, size, to] => {
             let size = size.parse().ok().filter(|s| *s > 0).ok_or("SIZE is a number of pixels.")?;

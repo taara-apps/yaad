@@ -20,6 +20,7 @@ yaad-meaning = { path = "../bricks/meaning" }
 yaad-models = { path = "../bricks/models" }
 yaad-choose = { path = "../bricks/choose" }
 yaad-faces = { path = "../bricks/faces" }
+yaad-film = { path = "../bricks/film" }
 yaad-fetch = { path = "../bricks/fetch" }
 yaad-layout = { path = "../bricks/layout" }
 yaad-query = { path = "../bricks/query" }

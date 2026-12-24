@@ -1,0 +1,11 @@
+[package]
+name = "yaad-film"
+description = "Takes a picture out of a video, with GStreamer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+gst = { version = "0.24", package = "gstreamer" }
+gst-app = { version = "0.24", package = "gstreamer-app" }
