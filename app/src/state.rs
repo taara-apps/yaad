@@ -329,6 +329,12 @@ impl State {
     }
 }
 
+/// Is the date from the photo itself, or only when the file last changed?
+fn dated(p: &Photo) -> bool {
+    let file = gtk::glib::DateTime::from_unix_local(p.file.modified).and_then(|t| t.format("%Y-%m-%d %H:%M:%S"));
+    file.map_or(true, |t| t != p.file.taken)
+}
+
 /// One item for each shot. A RAW hides behind the picture that was made of
 /// it, unless only one of them is in Trash.
 fn one_each(mut items: Vec<std::rc::Rc<Item>>) -> Vec<std::rc::Rc<Item>> {
@@ -344,12 +350,14 @@ fn one_each(mut items: Vec<std::rc::Rc<Item>>) -> Vec<std::rc::Rc<Item>> {
             let item = std::rc::Rc::make_mut(&mut items[first]);
             item.photo.favourite |= behind.iter().any(|o| o.photo.favourite);
             // A picture that lost the camera's facts gets them back.
-            if let Some(raw) = behind.iter().find(|o| item.photo.file.camera.is_empty() && !o.photo.file.camera.is_empty()) {
-                let (to, from) = (&mut item.photo.file, &raw.photo.file);
-                to.taken.clone_from(&from.taken);
-                to.camera.clone_from(&from.camera);
-                to.exposure.clone_from(&from.exposure);
-                (item.year, item.month, item.day) = (raw.year, raw.month, raw.day);
+            let to = &mut item.photo.file;
+            if let Some(o) = behind.iter().find(|o| !o.photo.file.camera.is_empty()).filter(|_| to.camera.is_empty()) {
+                to.camera.clone_from(&o.photo.file.camera);
+                to.exposure.clone_from(&o.photo.file.exposure);
+            }
+            if let Some(o) = behind.iter().find(|o| dated(&o.photo)).filter(|_| !dated(&item.photo)) {
+                item.photo.file.taken.clone_from(&o.photo.file.taken);
+                (item.year, item.month, item.day) = (o.year, o.month, o.day);
             }
             item.others = behind;
             hidden.extend(others);
@@ -386,6 +394,9 @@ mod tests {
             photo(3, "/a/1.NEF", "Nikon", "2024-01-01 10:00:00"),
         ];
         photos[2].favourite = true;
+        // The JPEG has only the date of the file.
+        let day = gtk::glib::DateTime::from_local(2026, 1, 1, 10, 0, 0.0).unwrap();
+        photos[0].file.modified = day.to_unix();
         let make = |photos: &[Photo]| {
             one_each(photos.iter().map(|p| std::rc::Rc::new(Item::new(p.clone(), &Default::default()))).collect())
         };
@@ -394,6 +405,9 @@ mod tests {
         assert_eq!(items[1].ids().collect::<Vec<_>>(), [1, 3]);
         assert!(items[1].photo.favourite && items[1].has_raw() && !items[1].is_raw());
         assert_eq!((items[1].year, items[1].kind(), items[1].others[0].kind()), (2024, "JPEG".into(), "RAW".into()));
+        let mut own = photos.clone();
+        own[0].file.modified += 60;
+        assert_eq!(make(&own)[0].year, 2026, "its own date is better");
         // One of them in Trash: two photos again.
         photos[0].trashed = Some(5);
         assert_eq!(make(&photos).len(), 3);
