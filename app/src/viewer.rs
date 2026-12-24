@@ -72,7 +72,7 @@ impl Viewer {
         let bar = gtk::Box::builder().spacing(4).margin_top(8).margin_bottom(8).margin_start(8).margin_end(8).build();
         bar.append(&close);
         bar.append(&names);
-        let restore = gtk::Button::builder().label("Restore").valign(gtk::Align::Center).build();
+        let restore = gtk::Button::builder().label("Restore").valign(gtk::Align::Center).css_classes(["flat", "restore"]).build();
         for b in [&restore, &heart, &delete, &info] {
             bar.append(b);
         }

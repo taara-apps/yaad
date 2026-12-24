@@ -131,6 +131,8 @@ tooltip.background { border-radius: 9999px; background-color: @t_inkline; color:
 .viewer button.image-button { background: none; color: white; }
 .viewer button.image-button:hover { background-color: alpha(white, 0.1); }
 .viewer button.image-button.on { background-color: alpha(white, 0.22); }
+.viewer button.restore { background-color: alpha(white, 0.18); color: white; }
+.viewer button.restore:hover { background-color: alpha(white, 0.28); }
 .viewer button.over { background-color: alpha(black, 0.45); }
 .viewer button.over:hover { background-color: alpha(black, 0.65); }
 .viewer button:focus-visible { outline-color: #deddda; }

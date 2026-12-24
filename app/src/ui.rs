@@ -880,9 +880,19 @@ impl Ui {
         self.picked.borrow().iter().flatten().copied().collect()
     }
 
+    /// Messages come up above what is at the bottom, not over it.
+    fn lift(&self) {
+        if self.room.get() == Room::Phone || self.picked.borrow().is_some() {
+            self.window.add_css_class("above-bar");
+        } else {
+            self.window.remove_css_class("above-bar");
+        }
+    }
+
     fn show_picked(&self) {
         let picked = self.picked.borrow().clone();
         self.actions.set_visible(picked.is_some());
+        self.lift();
         // Both have their place at the bottom.
         self.orbit.set_visible(self.room.get() == Room::Phone && picked.is_none());
         if let Some(p) = &picked {
@@ -1057,13 +1067,14 @@ impl Ui {
         self.rail.set_visible(room == Room::Tablet);
         self.orbit.set_visible(room == Room::Phone);
         let low = self.space.get() == Space::Low;
-        for (class, on) in [("phone", room == Room::Phone), ("above-bar", room == Room::Phone), ("low", low)] {
+        for (class, on) in [("phone", room == Room::Phone), ("low", low)] {
             if on {
                 self.window.add_css_class(class);
             } else {
                 self.window.remove_css_class(class);
             }
         }
+        self.lift();
         self.viewer.set_phone(room == Room::Phone);
         self.viewer.set_space(self.space.get());
         // There is no room for more, and phones have no use for it.
