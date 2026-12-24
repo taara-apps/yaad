@@ -174,6 +174,12 @@ fn near<'a>(word: &str, list: impl Iterator<Item = &'a str>, extra: f64) -> Opti
     best
 }
 
+/// One of a thing where there were more, or more where there was one:
+/// "birds" is not a mistake for "bird".
+fn other_number(word: &str) -> String {
+    word.strip_suffix('s').map_or_else(|| format!("{word}s"), str::to_owned)
+}
+
 /// The words of a text, in lower case.
 pub fn words(text: &str) -> Vec<String> {
     split(text)
@@ -201,6 +207,7 @@ pub fn mend(text: &str, names: &Names, known: &std::collections::HashSet<String>
             || !l.chars().all(char::is_alphabetic)
             || SMALL.contains(&l.as_str())
             || own.contains(&l.as_str())
+            || own.contains(&other_number(&l).as_str())
             || known.contains(&l);
         let better = if right {
             None
@@ -260,6 +267,9 @@ pub fn read(text: &str, names: &Names) -> Vec<Chip> {
         list.sort_by_key(|n| std::cmp::Reverse(n.len()));
         for n in list {
             take(kind, n, n);
+            if kind == Kind::Thing {
+                take(kind, n, &other_number(&n.to_lowercase()));
+            }
         }
     }
     for (name, other, _) in SEASONS {
@@ -412,5 +422,15 @@ mod tests {
         let c = read(t, &names());
         assert_eq!(without(t, &c[1]), "bruno");
         assert_eq!(without(t, &c[0]), "at the beach");
+    }
+
+    #[test]
+    fn one_or_many() {
+        let names = Names { things: vec!["Bird".into(), "Clouds".into()], ..Names::default() };
+        assert_eq!(mend("birds", &names, &Default::default()), "birds");
+        for (typed, value) in [("birds", "Bird"), ("bird", "Bird"), ("cloud", "Clouds")] {
+            let chips = read(typed, &names);
+            assert_eq!((chips.len(), chips[0].kind, chips[0].value.as_str()), (1, Kind::Thing, value));
+        }
     }
 }
