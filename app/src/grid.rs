@@ -47,6 +47,8 @@ pub struct Cover {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Line {
     Heading { title: String, sub: String, month: Option<(i32, u32)> },
+    /// The name of an album group, and a way to change it.
+    Group { name: String, sub: String },
     Photos { tiles: Vec<Tile>, height: i32, gap: i32 },
     Covers { covers: Vec<Cover>, width: i32, height: i32 },
     Detail { key: Key, kind: String, title: String, sub: String, album: Option<i64> },
@@ -58,6 +60,7 @@ pub enum Did {
     Photo(i64),
     Cover(Goal),
     EditAlbum(i64),
+    EditGroup(String),
 }
 
 struct Shown {
@@ -221,6 +224,26 @@ impl Grid {
                 if !sub.is_empty() {
                     b.append(&words(sub, "sub"));
                 }
+                b.upcast()
+            }
+            Line::Group { name, sub } => {
+                let b = page(gtk::Orientation::Horizontal, 8);
+                b.set_margin_bottom(12);
+                let t = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+                t.append(&words(name, "section"));
+                if !sub.is_empty() {
+                    t.append(&words(sub, "sub"));
+                }
+                b.append(&t);
+                let edit = gtk::Button::builder()
+                    .icon_name("yaad-edit-symbolic")
+                    .tooltip_text("Edit Group")
+                    .valign(gtk::Align::Start)
+                    .css_classes(["flat", "image-button", "small"])
+                    .build();
+                let (me, name) = (self.clone(), name.clone());
+                edit.connect_clicked(move |_| (me.did)(Did::EditGroup(name.clone())));
+                b.append(&edit);
                 b.upcast()
             }
             Line::Photos { tiles, height, gap } => {

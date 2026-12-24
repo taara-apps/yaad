@@ -144,26 +144,39 @@ pub fn album(ui: &Rc<Ui>, old: Option<i64>, ids: Vec<i64>) {
     name.grab_focus();
 }
 
-pub fn new_group(ui: &Rc<Ui>) {
+/// Make an album group, or change one.
+pub fn group_name(ui: &Rc<Ui>, old: Option<String>) {
     let name = gtk::Entry::builder().placeholder_text("Work").activates_default(true).build();
-    let ask = adw::AlertDialog::builder().heading("New Group").extra_child(&name).build();
-    ask.add_responses(&[("cancel", "Cancel"), ("add", "Create")]);
-    ask.set_response_appearance("add", adw::ResponseAppearance::Suggested);
-    ask.set_default_response(Some("add"));
+    name.set_text(old.as_deref().unwrap_or_default());
+    let ask = adw::AlertDialog::builder().heading(if old.is_some() { "Edit Group" } else { "New Group" }).extra_child(&name).build();
+    ask.add_response("cancel", "Cancel");
+    if let Some(old) = old.clone() {
+        ask.add_response("delete", "Delete Group");
+        ask.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        let me = ui.clone();
+        ask.connect_response(Some("delete"), move |_, _| me.remove_group(old.clone()));
+    }
+    ask.add_response("save", if old.is_some() { "Save" } else { "Create" });
+    ask.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+    ask.set_default_response(Some("save"));
     ask.set_close_response("cancel");
-    ask.set_response_enabled("add", false);
-    let (me, a) = (ui.clone(), ask.downgrade());
+    ask.set_response_enabled("save", old.is_some());
+    let (me, a, own) = (ui.clone(), ask.downgrade(), old.clone());
     name.connect_changed(move |n| {
         let text = n.text().trim().to_owned();
-        let taken = me.state.borrow().groups.contains(&text);
+        let taken = own.as_ref() != Some(&text) && me.state.borrow().groups.contains(&text);
         if let Some(a) = a.upgrade() {
             a.set_body(if taken { "You have a group with this name." } else { "" });
-            a.set_response_enabled("add", !text.is_empty() && !taken);
+            a.set_response_enabled("save", !text.is_empty() && !taken);
         }
     });
     let (me, n) = (ui.clone(), name.clone());
-    ask.connect_response(Some("add"), move |_, _| {
-        me.change(|l| l.add_group(n.text().trim()));
+    ask.connect_response(Some("save"), move |_, _| {
+        let new = n.text().trim().to_owned();
+        me.change(|l| match &old {
+            Some(old) => l.rename_group(old, &new),
+            None => l.add_group(&new),
+        });
     });
     ask.present(Some(&ui.window));
     name.grab_focus();

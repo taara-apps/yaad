@@ -519,6 +519,22 @@ impl Ui {
                 glib::idle_add_local_once(move || me.grid.jump((y, m)));
             }
             Did::EditAlbum(id) => crate::dialogs::album(self, Some(id), Vec::new()),
+            Did::EditGroup(name) => crate::dialogs::group_name(self, Some(name)),
+        }
+    }
+
+    pub fn remove_group(self: &Rc<Self>, name: String) {
+        let inside: Vec<_> = self.state.borrow().albums.iter().filter(|a| a.group == name).cloned().collect();
+        if self.change(|l| l.remove_group(&name)) {
+            self.say(
+                "Group deleted. The albums stay.",
+                Some(move |ui: &Rc<Ui>| {
+                    ui.change(|l| {
+                        l.add_group(&name)?;
+                        inside.iter().try_for_each(|a| l.edit_album(a.id, &a.name, &name))
+                    });
+                }),
+            );
         }
     }
 
@@ -1218,7 +1234,7 @@ impl Ui {
                 new.add_css_class("suggested-action");
                 new.set_action_name(Some("win.new-album"));
                 let me = self.clone();
-                make("New Group", "yaad-album-symbolic").connect_clicked(move |_| crate::dialogs::new_group(&me));
+                make("New Group", "yaad-album-symbolic").connect_clicked(move |_| crate::dialogs::group_name(&me, None));
             }
             Page::Trash => {
                 let ids: Vec<i64> = self.shown().iter().map(|i| i.id()).collect();
@@ -1397,7 +1413,11 @@ impl Ui {
                     }
                     let title = if !g.is_empty() { g } else if state.groups.is_empty() { "Your Albums" } else { "Other Albums" };
                     let sub = if inside.is_empty() { "No albums in this group yet." } else { "" };
-                    lines.push(Line::Heading { title: title.into(), sub: sub.into(), month: None });
+                    lines.push(if g.is_empty() {
+                        Line::Heading { title: title.into(), sub: sub.into(), month: None }
+                    } else {
+                        Line::Group { name: g.clone(), sub: sub.into() }
+                    });
                     let covers = inside.iter().map(|a| {
                         let l = state.in_album(a);
                         let sub = format!("{}{}", if a.query.is_some() { "Smart, " } else { "" }, photos(l.len()));

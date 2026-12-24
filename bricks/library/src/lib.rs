@@ -268,6 +268,14 @@ impl Library {
         self.db.execute("INSERT OR IGNORE INTO groups (name) VALUES (?)", [name]).map(drop)
     }
 
+    /// Give a group another name, which has to be free. Its albums stay in it.
+    pub fn rename_group(&mut self, old: &str, new: &str) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("UPDATE groups SET name = ? WHERE name = ?", [new, old])?;
+        tx.execute("UPDATE albums SET grp = ? WHERE grp = ?", [new, old])?;
+        tx.commit()
+    }
+
     /// Forget a group. Its albums stay, in no group.
     pub fn remove_group(&mut self, name: &str) -> Result<()> {
         let tx = self.db.transaction()?;
@@ -426,7 +434,12 @@ mod tests {
         let b = l.add_album("Hills", None).unwrap();
         assert!(l.edit_album(b, "Seaside", "").is_err(), "two albums can't share a name");
         assert_eq!((l.albums().unwrap()[0].name.as_str(), l.groups().unwrap()), ("Seaside", vec!["Trips".to_owned()]));
-        l.remove_group("Trips").unwrap();
+        l.add_group("Work").unwrap();
+        assert!(l.rename_group("Trips", "Work").is_err(), "two groups can't share a name");
+        l.rename_group("Trips", "Travel").unwrap();
+        assert_eq!(l.albums().unwrap()[0].group, "Travel");
+        assert_eq!(l.groups().unwrap(), ["Travel", "Work"]);
+        l.remove_group("Travel").unwrap();
         assert_eq!(l.albums().unwrap()[0].group, "");
         l.remove_album(b).unwrap();
         l.remove_album(a).unwrap();
