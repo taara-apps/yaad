@@ -64,7 +64,7 @@ pub struct Library {
 }
 
 /// Each step brings the file from the version before it to the next.
-const STEPS: [&str; 2] = ["
+const STEPS: [&str; 3] = ["
 CREATE TABLE photos (
   id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, size INTEGER NOT NULL,
   modified INTEGER NOT NULL, taken TEXT NOT NULL, width INTEGER NOT NULL,
@@ -104,6 +104,14 @@ CREATE INDEX apart_person ON apart (person);
 CREATE TABLE asks (
   grp INTEGER PRIMARY KEY, person INTEGER NOT NULL REFERENCES people ON DELETE CASCADE,
   likeness REAL NOT NULL);
+", "
+CREATE TABLE meanings (
+  photo INTEGER NOT NULL REFERENCES photos ON DELETE CASCADE,
+  source TEXT NOT NULL, numbers BLOB NOT NULL, PRIMARY KEY (source, photo)) WITHOUT ROWID;
+CREATE INDEX meanings_photo ON meanings (photo);
+CREATE TABLE phrases (
+  words TEXT NOT NULL, source TEXT NOT NULL, numbers BLOB NOT NULL,
+  PRIMARY KEY (source, words)) WITHOUT ROWID;
 "];
 
 /// A face in a photo.
@@ -440,6 +448,42 @@ impl Library {
             .collect()
     }
 
+    // --------------------------------------------------------- meaning
+
+    /// What a network says that a photo is about.
+    pub fn set_meaning(&mut self, photo: i64, source: &str, numbers: &[u8]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("INSERT OR REPLACE INTO meanings (photo, source, numbers) VALUES (?, ?, ?)", params![photo, source, numbers])?;
+        tx.execute("INSERT OR IGNORE INTO seen (photo, source) VALUES (?, ?)", params![photo, source])?;
+        tx.commit()
+    }
+
+    /// Goes through what one network said of all photos, without keeping it.
+    pub fn meanings(&self, source: &str, mut each: impl FnMut(i64, &[u8])) -> Result<()> {
+        let mut s = self.db.prepare("SELECT photo, numbers FROM meanings WHERE source = ?")?;
+        let mut rows = s.query([source])?;
+        while let Some(r) = rows.next()? {
+            each(r.get(0)?, r.get_ref(1)?.as_blob()?);
+        }
+        Ok(())
+    }
+
+    /// The same for words that are used again and again, those of an album.
+    pub fn phrase(&self, source: &str, words: &str) -> Result<Option<Vec<f32>>> {
+        let blob = |r: &rusqlite::Row| Ok(floats(&r.get::<_, Vec<u8>>(0)?));
+        self.db.query_row("SELECT numbers FROM phrases WHERE source = ? AND words = ?", [source, words], blob).optional()
+    }
+
+    /// Keeps these, and no others.
+    pub fn set_phrases(&mut self, source: &str, all: &[(&str, &[f32])]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM phrases", [])?;
+        for (words, numbers) in all {
+            tx.execute("INSERT OR REPLACE INTO phrases (words, source, numbers) VALUES (?, ?, ?)", params![words, source, bytes(numbers)])?;
+        }
+        tx.commit()
+    }
+
     // ---------------------------------------------------------- people
 
     /// The faces in a photo, in place of those that were known. One in the
@@ -449,7 +493,7 @@ impl Library {
         let old = read_faces(&tx, "WHERE photo = ?", [photo])?;
         let mut kept = HashSet::new();
         for f in found {
-            let blob: Vec<u8> = f.numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
+            let blob = bytes(&f.numbers);
             let same = old
                 .iter()
                 .filter(|o| !kept.contains(&o.id))
@@ -499,11 +543,7 @@ impl Library {
         let mut numbers: HashMap<i64, Vec<f32>> = self
             .db
             .prepare("SELECT id, numbers FROM faces WHERE source = ?")?
-            .query_map([source], |r| {
-                let blob: Vec<u8> = r.get(1)?;
-                let each = blob.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-                Ok((r.get(0)?, each.collect()))
-            })?
+            .query_map([source], |r| Ok((r.get(0)?, floats(&r.get::<_, Vec<u8>>(1)?))))?
             .collect::<Result<_>>()?;
         let all = self.faces()?.into_iter().filter_map(|face| {
             let numbers = numbers.remove(&face.id)?;
@@ -631,7 +671,7 @@ impl Library {
     /// Forget what one model said, or what all of them did.
     pub fn forget(&mut self, source: Option<&str>) -> Result<()> {
         let tx = self.db.transaction()?;
-        for table in ["labels", "seen"] {
+        for table in ["labels", "meanings", "phrases", "seen"] {
             match source {
                 Some(s) => tx.execute(&format!("DELETE FROM {table} WHERE source = ?"), [s])?,
                 None => tx.execute(&format!("DELETE FROM {table} WHERE source != ''"), [])?,
@@ -639,6 +679,14 @@ impl Library {
         }
         tx.commit()
     }
+}
+
+fn bytes(numbers: &[f32]) -> Vec<u8> {
+    numbers.iter().flat_map(|n| n.to_le_bytes()).collect()
+}
+
+fn floats(bytes: &[u8]) -> Vec<f32> {
+    bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
 }
 
 /// A person without a face is nobody.
@@ -833,5 +881,25 @@ mod tests {
         let asha = l.people().unwrap()[0].0;
         l.not(&[face], asha, true).unwrap();
         assert!(!there(&l) && l.people().unwrap().is_empty() && l.faces().unwrap().len() == 1);
+    }
+
+    #[test]
+    fn what_photos_are_about_is_kept_by_network() {
+        let mut l = two();
+        l.set_meaning(1, "a", &[1, 2]).unwrap();
+        l.set_meaning(1, "a", &[3, 4]).unwrap();
+        l.set_meaning(2, "b", &[5, 6]).unwrap();
+        let all = |l: &Library, source: &str| {
+            let mut all = Vec::new();
+            l.meanings(source, |p, n| all.push((p, n.to_vec()))).unwrap();
+            all
+        };
+        assert_eq!(all(&l, "a"), [(1, vec![3, 4])]);
+        assert_eq!(l.unseen("a").unwrap().len(), 1);
+        l.set_phrases("a", &[("dog", &[0.5, -1.0])]).unwrap();
+        assert_eq!(l.phrase("a", "dog").unwrap(), Some(vec![0.5, -1.0]));
+        assert_eq!(l.phrase("b", "dog").unwrap(), None);
+        l.forget(Some("a")).unwrap();
+        assert!(all(&l, "a").is_empty() && all(&l, "b").len() == 1 && l.phrase("a", "dog").unwrap().is_none());
     }
 }
