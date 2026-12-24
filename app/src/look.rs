@@ -37,7 +37,7 @@ macro_rules! icons {
         [$((concat!($name, "-symbolic.svg"), include_str!(concat!("../data/icons/", $name, "-symbolic.svg")))),*]
     };
 }
-const ICONS: [(&str, &str); 53] = icons![
+const ICONS: [(&str, &str); 62] = icons![
     "yaad-video" "yaad-play" "yaad-pause" "yaad-sound" "yaad-mute" "yaad-live"
     "edit-clear" "edit-find" "go-next" "go-previous" "object-select" "open-menu" "system-search"
     "window-close" "yaad-add" "yaad-album" "yaad-back" "yaad-camera" "yaad-check" "yaad-close"
@@ -45,7 +45,8 @@ const ICONS: [(&str, &str); 53] = icons![
     "yaad-next" "yaad-people" "yaad-photos" "yaad-place" "yaad-recent" "yaad-select" "yaad-sidebar"
     "yaad-size" "yaad-smart" "yaad-stack" "yaad-text" "yaad-thing" "yaad-time" "yaad-trash"
     "yaad-done" "yaad-general" "yaad-lock" "yaad-models" "yaad-online" "yaad-update" "yaad-web"
-    "yaad-memories" "yaad-cake"
+    "yaad-memories" "yaad-cake" "yaad-eraser" "yaad-crop" "yaad-left-turn" "yaad-right-turn" "yaad-flip" "yaad-arrow"
+    "yaad-box" "yaad-cover" "yaad-share"
 ];
 const APP_ICON: &str = include_str!("../../data/icons/hicolor/scalable/apps/io.github.taara_apps.Yaad.svg");
 const THEME: &str = "[Icon Theme]\nName=YaadTaara\nInherits=Adwaita,hicolor\n\
@@ -148,7 +149,7 @@ fn half_day(time: &str) -> String {
 mod tests {
     #[test]
     fn every_icon_the_window_asks_for_is_there() {
-        for source in [include_str!("ui.rs"), include_str!("viewer.rs"), include_str!("dialogs.rs"), include_str!("updates.rs"), include_str!("grid.rs")] {
+        for source in [include_str!("ui.rs"), include_str!("viewer.rs"), include_str!("dialogs.rs"), include_str!("updates.rs"), include_str!("grid.rs"), include_str!("editor.rs")] {
             for part in source.split("\"yaad-").skip(1) {
                 let name = part.split('"').next().unwrap_or_default();
                 if let Some(name) = name.strip_suffix("-symbolic") {
