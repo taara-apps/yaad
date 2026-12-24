@@ -15,7 +15,8 @@ command-line tool put them together.
 | `choose` | Looks at the computer: how hard models may work, and if it's too hot for them | `yaad-brick computer` |
 | `edit` | Changes a copy of a photo: light, colours, crop, turns, marks, and the best crop | `yaad-brick edit a.jpg b.jpg light=20 ratio=1` |
 | `objects` | Finds things in a photo, and makes the hole where one was; `models` runs the networks | `yaad-brick remove SEG.onnx MIGAN.onnx dog a.jpg b.jpg` |
-| `copy` | Writes the date, camera and place into a copy, or leaves the place out | `yaad-brick edit a.jpg b.jpg turn=1` |
+| `copy` | Writes the date, camera and place into a copy, or takes the place out of a photo or video | `yaad-brick safe a.jpg b.jpg` |
+| `import` | Copies photos from a card or a folder, without those that are there already | `yaad-brick import /media/card ~/Pictures` |
 | `film` | Takes a picture out of a video, or makes a new video from a part of it, with GStreamer | `yaad-brick film a.mp4 512 a.jpg` |
 | `raw` | Makes a picture from what the sensor of a camera saw | `yaad-brick develop a.nef 2560 a.jpg` |
 | `place` | What a place is called, and the outlines of the world, without the internet | `yaad-brick place 45.42 -75.70` |

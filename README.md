@@ -43,6 +43,10 @@ when you empty it, the file moves to the computer's own Trash.
   for private parts. It saves a copy, and never changes the original
 - Remove people and things from a photo, or copy the subject without its background. It needs a download
   of 61 MB, which starts when you ask for it
+- Share a safe copy: without the place, with blurred faces, or smaller. Blurring faces needs a download
+  of 233 kB, which starts when you ask for it
+- Import from a folder, a card, a camera or a phone. Yaad skips what you already have, and changes
+  nothing on the card. Phones have not been tested yet
 - A check for new versions, when you ask or once a day. It is off until you turn it on
 - Light and dark styles, and layouts for phones and tablets
 - People: Yaad groups the faces in your photos, and you give the names. It needs a download of 39 MB,
@@ -56,7 +60,7 @@ photo, and you can look at each of them.
 
 ## What's missing
 
-HDR photos, pets, import, sharing and the locked album. Yaad tells you about a new version, but doesn't install it.
+HDR photos, pets and the locked album. Yaad tells you about a new version, but doesn't install it.
 
 If something breaks, please [open an issue](https://github.com/taara-apps/yaad/issues).
 
