@@ -13,7 +13,7 @@ use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 
 /// The kinds of file Yaad can show, and those in [`raw`].
 pub const EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "webp", "gif", "tif", "tiff", "bmp",
+    "jpg", "jpeg", "png", "webp", "gif", "tif", "tiff", "bmp", "avif",
     #[cfg(feature = "heic")] "heic",
     #[cfg(feature = "heic")] "heif",
     #[cfg(feature = "heic")] "hif",
@@ -62,7 +62,7 @@ pub fn shots(paths: &[&str]) -> Vec<Vec<usize>> {
     for (i, p) in paths.iter().enumerate() {
         let Some(files) = name(p).and_then(|n| all.get_mut(&n)) else { continue };
         let kind = Path::new(p).extension().unwrap_or_default().to_string_lossy().to_lowercase();
-        let first = ["jpg", "jpeg", "heic", "heif", "hif", "png"].iter().position(|k| *k == kind);
+        let first = ["jpg", "jpeg", "heic", "heif", "hif", "avif", "png"].iter().position(|k| *k == kind);
         files.push((if raw::is(Path::new(p)) { 9 } else { first.unwrap_or(8) }, i));
     }
     let mut shots: Vec<Vec<usize>> = all
@@ -224,50 +224,18 @@ fn raw_preview(path: &Path) -> Option<Preview> {
     Some(Preview { jpeg, turn: p.turn, shape: f64::from(r.width) / f64::from(r.height) })
 }
 
-#[cfg(feature = "heic")]
 fn heif(path: &Path) -> bool {
     let mut start = [0; 8];
     File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && start[4..] == *b"ftyp"
 }
 
-/// The size of a HEIF photo, upright. The pixels are most of the file, and
-/// not needed for this: they are not read.
-#[cfg(feature = "heic")]
-fn heif_size(path: &Path) -> Result<(u32, u32), String> {
-    let mut f = File::open(path).map_err(|e| e.to_string())?;
-    let len = f.metadata().map_err(|e| e.to_string())?.len();
-    if len > 1 << 30 {
-        return Err("the file is too large".into());
-    }
-    let mut all = vec![0; len as usize];
-    let mut at = 0;
-    while at + 8 <= all.len() {
-        let long = (at + 16).min(all.len());
-        f.seek(SeekFrom::Start(at as u64)).and_then(|_| f.read_exact(&mut all[at..long])).map_err(|e| e.to_string())?;
-        let number = |r: std::ops::Range<usize>| all.get(r).map_or(0, |b| b.iter().fold(0u64, |n, b| n << 8 | u64::from(*b)));
-        let size = match number(at..at + 4) {
-            0 => len - at as u64,
-            1 => number(at + 8..at + 16),
-            n => n,
-        };
-        let end = (at as u64).saturating_add(size).min(len) as usize;
-        if size < 8 {
-            break;
-        }
-        if all[at + 4..at + 8] != *b"mdat" && end > long {
-            f.read_exact(&mut all[long..end]).map_err(|e| e.to_string())?;
-        }
-        at = end;
-    }
-    let info = heic_decoder::probe(&all).map_err(|e| e.to_string())?;
-    Ok((info.width as u32, info.height as u32))
-}
-
 /// Width and height of the file's picture, and if it's upright already.
 fn size(path: &Path) -> Result<(u32, u32, bool), String> {
-    #[cfg(feature = "heic")]
     if heif(path) {
-        return heif_size(path).map(|(w, h)| (w, h, true));
+        // The pixels are most of the file, and are not read.
+        let file = BufReader::new(File::open(path).map_err(|e| e.to_string())?);
+        let info = heifer::read_info_reader(file).map_err(|e| e.to_string())?;
+        return if info.has_primary_image { Ok((info.width, info.height, true)) } else { Err("a film, not a photo".into()) };
     }
     let s = imagesize::size(path).map_err(|e| e.to_string())?;
     Ok((s.width as u32, s.height as u32, false))
@@ -525,6 +493,15 @@ mod tests {
         assert_eq!(size(&p), Ok((120, 160, true)));
         std::fs::write(&p, &include_bytes!("../test/turned.heic")[..200]).unwrap();
         assert!(read(&p).is_err());
+    }
+
+    #[test]
+    fn an_avif_photo_has_its_date() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.avif");
+        std::fs::write(&p, include_bytes!("../test/turned.avif")).unwrap();
+        let f = read(&p).unwrap();
+        assert_eq!((f.width, f.height, f.taken.as_str(), f.dated), (120, 160, "2025-07-18 20:31:05", true));
     }
 
     #[test]

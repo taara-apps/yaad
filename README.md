@@ -34,8 +34,8 @@ when you empty it, the file moves to the computer's own Trash.
 - Light and dark styles, and layouts for phones and tablets
 - Tags, captions and text from a [model you add yourself](docs/models.md). Yaad comes with none.
 
-It opens JPEG, HEIC, PNG, WebP, GIF, TIFF, BMP and camera RAW files. A RAW and its JPEG are one photo,
-and you can look at each of them.
+It opens JPEG, HEIC, AVIF, PNG, WebP, GIF, TIFF, BMP and camera RAW files. A RAW and its JPEG are one
+photo, and you can look at each of them.
 
 ## What's missing
 
@@ -50,8 +50,8 @@ If something breaks, please [open an issue](https://github.com/taara-apps/yaad/i
 You need GTK 4.14, libadwaita 1.5 and Rust 1.95, or later versions of them.
 
 ```sh
-sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev   # Ubuntu 24.04, Debian 13
-sudo dnf install gcc gtk4-devel libadwaita-devel                            # Fedora
+sudo apt install build-essential cmake nasm pkg-config libgtk-4-dev libadwaita-1-dev   # Ubuntu 24.04, Debian 13
+sudo dnf install gcc cmake nasm gtk4-devel libadwaita-devel                            # Fedora
 cargo run --release
 ```
 
