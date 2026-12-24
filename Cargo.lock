@@ -66,6 +66,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fb5dfbc6d8d2675589ccbe4d0fd61df2419075625f8c1a62325e718e2b0049f9"
 
 [[package]]
+name = "arrayref"
+version = "0.3.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb"
+
+[[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
 name = "async-channel"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2959,6 +2971,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
+name = "smartcrop2"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1188ff8c4c28ff12a5b8690a67ffe9bd48e71635c251d90b47eff516013f27d0"
+dependencies = [
+ "image",
+]
+
+[[package]]
 name = "sqlite-wasm-rs"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2985,6 +3006,12 @@ name = "strength_reduce"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
+
+[[package]]
+name = "strict-num"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 
 [[package]]
 name = "string-interner"
@@ -3166,6 +3193,32 @@ checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
 dependencies = [
  "num-conv",
  "time-core",
+]
+
+[[package]]
+name = "tiny-skia"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47ffee5eaaf5527f630fb0e356b90ebdec84d5d18d937c5e440350f88c5a91ea"
+dependencies = [
+ "arrayref",
+ "arrayvec",
+ "bytemuck",
+ "cfg-if",
+ "log",
+ "png",
+ "tiny-skia-path",
+]
+
+[[package]]
+name = "tiny-skia-path"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edca365c3faccca67d06593c5980fa6c57687de727a03131735bb85f01fdeeb9"
+dependencies = [
+ "arrayref",
+ "bytemuck",
+ "strict-num",
 ]
 
 [[package]]
@@ -3971,6 +4024,8 @@ name = "yaad-cli"
 version = "0.1.0-alpha.1"
 dependencies = [
  "yaad-choose",
+ "yaad-copy",
+ "yaad-edit",
  "yaad-faces",
  "yaad-fetch",
  "yaad-film",
@@ -3978,6 +4033,7 @@ dependencies = [
  "yaad-meaning",
  "yaad-memory",
  "yaad-models",
+ "yaad-objects",
  "yaad-place",
  "yaad-query",
  "yaad-raw",
@@ -3985,6 +4041,23 @@ dependencies = [
  "yaad-thumb",
  "yaad-tidy",
  "yaad-update",
+]
+
+[[package]]
+name = "yaad-copy"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "image",
+ "kamadak-exif",
+]
+
+[[package]]
+name = "yaad-edit"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "image",
+ "smartcrop2",
+ "tiny-skia",
 ]
 
 [[package]]
@@ -4044,6 +4117,10 @@ dependencies = [
  "tract-onnx",
  "ureq",
 ]
+
+[[package]]
+name = "yaad-objects"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "yaad-place"

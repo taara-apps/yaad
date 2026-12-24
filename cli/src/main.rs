@@ -24,6 +24,10 @@ const HELP: &str = "Yaad's bricks, one at a time.
                                     alike two faces must be, 0 to 1
   yaad-brick find SEE READ LIST WORDS PHOTO…   how well photos fit the words, with the
                                     two networks of SigLIP 2 and its tokenizer.model
+  yaad-brick objects SEG PHOTO      people, animals and things in it, with RF-DETR Seg
+  yaad-brick remove SEG FILL THING PHOTO TO   a copy without them; FILL is MI-GAN
+  yaad-brick edit PHOTO TO WHAT=N…  a changed copy: light, contrast, colour, warmth
+                                    (-50 to 50), auto=1, turn=1, straighten, ratio
   yaad-brick fetch URL SIZE SUM TO  downloads a file whose size and SHA-256 are known
   yaad-brick computer               which models suit this computer
   yaad-brick update                 is there a newer Yaad? (asks github.com)
@@ -143,6 +147,43 @@ fn run(args: &[&str]) -> Result<(), String> {
             for m in yaad_memory::memories(&moments, today, &[]) {
                 println!("{}\t{}\t{} photos", m.title, m.sub, m.photos.len());
             }
+        }
+        ["objects", seg, photo] => {
+            for o in objects(seg, &make(photo, 2048)?)? {
+                let [x, y, w, h] = o.place.map(|v| v * 100.0);
+                println!("{}\t{:.0} % sure\tat {x:.0}, {y:.0}, {w:.0} × {h:.0} %", o.name, o.sure * 100.0);
+            }
+        }
+        ["remove", seg, fill, thing, photo, to] => {
+            let mut img = make(photo, u32::MAX)?;
+            let (w, h) = (img.width() as usize, img.height() as usize);
+            let mut net = yaad_models::Net::open(Path::new(fill), 2)?;
+            for o in objects(seg, &img)?.iter().filter(|o| o.name.eq_ignore_ascii_case(thing)) {
+                let Some(hole) = o.hole(w, h) else { continue };
+                let (picture, mask) = hole.numbers(&img, w);
+                hole.fill(&mut img, w, &net.fill((hole.width, hole.height), picture, mask)?);
+            }
+            std::fs::write(to, yaad_copy::dress(yaad_thumb::jpeg(&img)?, Path::new(photo), true)).map_err(|e| e.to_string())?;
+        }
+        ["edit", photo, to, changes @ ..] => {
+            let mut e = yaad_edit::Edit::default();
+            for c in changes {
+                let (what, n) = c.split_once('=').and_then(|(w, n)| Some((w, n.parse::<f64>().ok()?))).ok_or("a change is like light=20")?;
+                match what {
+                    "light" => e.light = n,
+                    "contrast" => e.contrast = n,
+                    "colour" => e.colour = n,
+                    "warmth" => e.warmth = n,
+                    "auto" => e.auto = n != 0.0,
+                    "turn" => e.quarters = n.rem_euclid(4.0) as u8,
+                    "straighten" => e.straighten = n,
+                    "ratio" => e.ratio = Some(n),
+                    _ => return Err(format!("{what} isn't a change")),
+                }
+            }
+            let img = make(photo, u32::MAX)?;
+            let new = e.apply(&img, yaad_edit::Balance::of(&yaad_thumb::fit(img.clone(), 512)));
+            std::fs::write(to, yaad_copy::dress(yaad_thumb::jpeg(&new)?, Path::new(photo), true)).map_err(|e| e.to_string())?;
         }
         ["query", words @ ..] if !words.is_empty() => {
             for c in yaad_query::read(&words.join(" "), &Default::default()) {
@@ -264,4 +305,12 @@ fn threads() -> usize {
 fn pack(folder: &str) -> Result<yaad_models::Pack, String> {
     let dir = Path::new(folder).canonicalize().map_err(|e| e.to_string())?;
     yaad_models::Pack::read(&dir)
+}
+
+fn objects(net: &str, photo: &yaad_thumb::Pixels) -> Result<Vec<yaad_objects::Object>, String> {
+    let side = yaad_objects::SEES;
+    let numbers = yaad_objects::numbers(&yaad_thumb::sample(photo, side as u32, side as u32));
+    let out = yaad_models::Net::open(Path::new(net), 2)?.run([1, 3, side, side], numbers)?;
+    let of = |name: &str| out.iter().find(|o| o.0 == name).map(|o| &o.1[..]).ok_or("this isn't RF-DETR Seg");
+    Ok(yaad_objects::objects(of("logits")?, of("pred_boxes")?, of("pred_masks")?))
 }

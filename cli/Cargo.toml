@@ -20,6 +20,9 @@ yaad-memory = { path = "../bricks/memory" }
 yaad-meaning = { path = "../bricks/meaning" }
 yaad-models = { path = "../bricks/models" }
 yaad-choose = { path = "../bricks/choose" }
+yaad-copy = { path = "../bricks/copy" }
+yaad-edit = { path = "../bricks/edit" }
+yaad-objects = { path = "../bricks/objects" }
 yaad-faces = { path = "../bricks/faces" }
 yaad-film = { path = "../bricks/film" }
 yaad-fetch = { path = "../bricks/fetch" }
