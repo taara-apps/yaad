@@ -38,6 +38,15 @@ pub struct Photo {
     pub hash: Option<u64>,
     pub sharpness: f64,
     pub labels: Vec<Label>,
+    /// What the place is called, if somebody has looked: see `set_spots`.
+    pub spot: String,
+}
+
+/// What a person says about a photo, in place of what the file does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Own {
+    pub taken: Option<String>,
+    pub place: Option<(f64, f64)>,
 }
 
 /// Something learned about a photo, and who said it.
@@ -66,7 +75,7 @@ pub struct Library {
 }
 
 /// Each step brings the file from the version before it to the next.
-const STEPS: [&str; 4] = ["
+const STEPS: [&str; 5] = ["
 CREATE TABLE photos (
   id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, size INTEGER NOT NULL,
   modified INTEGER NOT NULL, taken TEXT NOT NULL, width INTEGER NOT NULL,
@@ -116,6 +125,11 @@ CREATE TABLE phrases (
   PRIMARY KEY (source, words)) WITHOUT ROWID;
 ", "
 ALTER TABLE photos ADD COLUMN length REAL;
+", "
+ALTER TABLE photos ADD COLUMN spot TEXT;
+ALTER TABLE photos ADD COLUMN own_taken TEXT;
+ALTER TABLE photos ADD COLUMN own_lat REAL;
+ALTER TABLE photos ADD COLUMN own_lon REAL;
 "];
 
 /// A face in a photo.
@@ -232,7 +246,7 @@ impl Library {
             if let Some((id, ..)) = changed {
                 tx.execute("DELETE FROM labels WHERE photo = ?", [id])?;
                 tx.execute("DELETE FROM seen WHERE photo = ?", [id])?;
-                tx.execute("UPDATE photos SET hash = NULL WHERE id = ?", [id])?;
+                tx.execute("UPDATE photos SET hash = NULL, spot = NULL WHERE id = ?", [id])?;
             }
             tx.execute(
                 "INSERT INTO photos (path, size, modified, taken, width, height, lat, lon, camera, exposure, length, added)
@@ -294,9 +308,10 @@ impl Library {
         }
         self.db
             .prepare(
-                "SELECT id, path, size, modified, taken, width, height, lat, lon, camera, exposure,
-                 favourite, trashed, hash, sharpness, added, length FROM photos WHERE NOT missing
-                 ORDER BY taken DESC, id DESC",
+                "SELECT id, path, size, modified, coalesce(own_taken, taken) AS day, width, height,
+                 coalesce(own_lat, lat), coalesce(own_lon, lon), camera, exposure,
+                 favourite, trashed, hash, sharpness, added, length, spot FROM photos WHERE NOT missing
+                 ORDER BY day DESC, id DESC",
             )?
             .query_map([], |r| {
                 let id = r.get(0)?;
@@ -321,6 +336,7 @@ impl Library {
                     hash: r.get::<_, Option<i64>>(13)?.map(|h| h as u64),
                     sharpness: r.get(14)?,
                     labels: labels.remove(&id).unwrap_or_default(),
+                    spot: r.get::<_, Option<String>>(17)?.unwrap_or_default(),
                 })
             })?
             .collect()
@@ -339,6 +355,53 @@ impl Library {
         let tx = self.db.transaction()?;
         for id in ids {
             tx.execute("UPDATE photos SET trashed = ? WHERE id = ?", params![when, id])?;
+        }
+        tx.commit()
+    }
+
+    // ---------------------------------------------------------- places
+
+    /// Photos that say where they are from, but not what it's called.
+    pub fn unnamed(&self) -> Result<Vec<(i64, (f64, f64))>> {
+        self.db
+            .prepare(
+                "SELECT id, coalesce(own_lat, lat), coalesce(own_lon, lon) FROM photos
+                 WHERE spot IS NULL AND coalesce(own_lat, lat) IS NOT NULL AND coalesce(own_lon, lon) IS NOT NULL",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+            .collect()
+    }
+
+    /// The names of their places. An empty one says that there is none.
+    pub fn set_spots(&mut self, spots: &[(i64, String)]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (id, spot) in spots {
+            tx.execute("UPDATE photos SET spot = ? WHERE id = ?", params![spot, id])?;
+        }
+        tx.commit()
+    }
+
+    /// What people have said about the day and the place of these.
+    pub fn own(&self, ids: &[i64]) -> Result<Vec<(i64, Own)>> {
+        let mut s = self.db.prepare("SELECT own_taken, own_lat, own_lon FROM photos WHERE id = ?")?;
+        ids.iter()
+            .map(|id| {
+                s.query_row([id], |r| {
+                    let (lat, lon): (Option<f64>, Option<f64>) = (r.get(1)?, r.get(2)?);
+                    Ok((*id, Own { taken: r.get(0)?, place: lat.zip(lon) }))
+                })
+            })
+            .collect()
+    }
+
+    /// Say it. The files don't change.
+    pub fn set_own(&mut self, all: &[(i64, Own)]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (id, own) in all {
+            tx.execute(
+                "UPDATE photos SET own_taken = ?2, own_lat = ?3, own_lon = ?4, spot = NULL WHERE id = ?1",
+                params![id, own.taken, own.place.map(|p| p.0), own.place.map(|p| p.1)],
+            )?;
         }
         tx.commit()
     }
@@ -776,6 +839,25 @@ mod tests {
         l.put(&[new("/a", "2026-01-01 00:00:00")]).unwrap();
         let p = l.photos().unwrap().remove(1);
         assert!(p.favourite && p.added > 1_700_000_000);
+    }
+
+    #[test]
+    fn what_a_person_says_about_day_and_place_stays() {
+        let mut l = two();
+        let a = New { place: Some((45.4, -75.7)), ..new("/a", "2026-01-01 00:00:00") };
+        l.put(std::slice::from_ref(&a)).unwrap();
+        assert_eq!(l.unnamed().unwrap(), [(1, (45.4, -75.7))]);
+        l.set_spots(&[(1, "Ottawa".into())]).unwrap();
+        assert!(l.unnamed().unwrap().is_empty());
+        let before = l.own(&[1]).unwrap();
+        l.set_own(&[(1, Own { taken: Some("2027-05-01 10:00:00".into()), place: Some((28.6, 77.2)) })]).unwrap();
+        // The file changes, and says what it always did.
+        l.put(&[New { modified: 2, ..a }]).unwrap();
+        let p = l.photos().unwrap().remove(0);
+        assert_eq!((p.id, p.file.taken.as_str(), p.file.place, p.spot.as_str()), (1, "2027-05-01 10:00:00", Some((28.6, 77.2)), ""));
+        l.set_own(&before).unwrap();
+        let p = l.photos().unwrap().remove(1);
+        assert_eq!((p.file.taken.as_str(), p.file.place), ("2026-01-01 00:00:00", Some((45.4, -75.7))));
     }
 
     #[test]
