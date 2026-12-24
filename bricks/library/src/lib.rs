@@ -581,6 +581,11 @@ impl Library {
         tx.commit()
     }
 
+    /// What one network said of one photo.
+    pub fn meaning(&self, photo: i64, source: &str) -> Result<Option<Vec<u8>>> {
+        self.db.query_row("SELECT numbers FROM meanings WHERE photo = ? AND source = ?", params![photo, source], |r| r.get(0)).optional()
+    }
+
     /// Goes through what one network said of all photos, without keeping it.
     pub fn meanings(&self, source: &str, mut each: impl FnMut(i64, &[u8])) -> Result<()> {
         let mut s = self.db.prepare("SELECT photo, numbers FROM meanings WHERE source = ?")?;

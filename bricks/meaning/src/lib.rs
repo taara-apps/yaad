@@ -40,6 +40,10 @@ pub fn fits(words: &[f32], photo: &[u8]) -> f32 {
     if long > 0.0 && words.len() == photo.len() { dot.iter().sum::<f32>() / long } else { 0.0 }
 }
 
+/// Two photos of the same kind of thing are at least this much alike, with
+/// [`fits`]. Those of one library are all rather alike to the network.
+pub const ALIKE: f32 = 0.78;
+
 /// Nothing below this looks like the words, even if nothing looks more like it.
 const LEAST: f32 = 0.075;
 
