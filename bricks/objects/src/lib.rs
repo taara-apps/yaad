@@ -104,16 +104,26 @@ impl Object {
     }
 
     /// How much of each pixel of a `width` × `height` photo belongs to it: 255
-    /// is all.
-    pub fn cut(&self, width: usize, height: usize) -> Vec<u8> {
-        let mut out = Vec::with_capacity(width * height);
+    /// is all. The network sees only rough outlines; the photo has fine ones.
+    pub fn cut(&self, rgb: &[u8], width: usize, height: usize) -> Vec<u8> {
+        let mut rough = Vec::with_capacity(width * height);
         for y in 0..height {
             for x in 0..width {
                 let l = self.at((x as f64 + 0.5) / width as f64, (y as f64 + 0.5) / height as f64);
-                out.push((255.0 / (1.0 + (-2.5 * l).exp())).round() as u8);
+                rough.push(1.0 / (1.0 + (-2.5 * l).exp()));
             }
         }
-        out
+        let grey: Vec<f32> = rgb.as_chunks::<3>().0.iter().map(|p| (0.3 * f32::from(p[0]) + 0.59 * f32::from(p[1]) + 0.11 * f32::from(p[2])) / 255.0).collect();
+        if grey.len() != rough.len() {
+            return rough.iter().map(|v| (v * 255.0) as u8).collect();
+        }
+        // One step of the mask's own pixels to each side.
+        let fine = follow(&grey, &rough, width, (width.max(height) / self.side).max(1));
+        // Nearly all is all, and nearly nothing is nothing.
+        let ends = |v: f32| ((v - 0.15) / 0.7).clamp(0.0, 1.0);
+        // Where the network is sure, it's right: only the edge needs the photo.
+        let sure = |v: f32| ((v - 0.9) / 0.09).clamp(0.0, 1.0);
+        fine.iter().zip(&rough).map(|(f, r)| ((ends(*f) * (1.0 - sure(*r)) + sure(*r)) * 255.0).round() as u8).collect()
     }
 
     /// Where it stands in the photo, with some of what is around it.
@@ -176,6 +186,45 @@ impl Hole {
         }
         true
     }
+}
+
+/// Give `rough` the edges of the picture `grey`: a guided filter (He, Sun and
+/// Tang, 2010).
+fn follow(grey: &[f32], rough: &[f32], wide: usize, by: usize) -> Vec<f32> {
+    let of = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| a * b).collect::<Vec<f32>>();
+    let mean = |v: &[f32]| soft(v, wide, by);
+    let (mg, mr) = (mean(grey), mean(rough));
+    let (gg, gr) = (mean(&of(grey, grey)), mean(&of(grey, rough)));
+    let a: Vec<f32> = (0..grey.len()).map(|i| (gr[i] - mg[i] * mr[i]) / (gg[i] - mg[i] * mg[i] + 1e-4)).collect();
+    let b: Vec<f32> = (0..grey.len()).map(|i| mr[i] - a[i] * mg[i]).collect();
+    let (a, b) = (mean(&a), mean(&b));
+    (0..grey.len()).map(|i| a[i] * grey[i] + b[i]).collect()
+}
+
+/// The mean of the pixels up to `by` away.
+fn soft(v: &[f32], wide: usize, by: usize) -> Vec<f32> {
+    let line = |from: &dyn Fn(usize) -> f32, long: usize, to: &mut dyn FnMut(usize, f32)| {
+        let mut sum: f64 = (0..by.min(long)).map(|i| f64::from(from(i))).sum();
+        for i in 0..long {
+            if i + by < long {
+                sum += f64::from(from(i + by));
+            }
+            if i > by {
+                sum -= f64::from(from(i - by - 1));
+            }
+            let count = (i + by).min(long - 1) + 1 - i.saturating_sub(by);
+            to(i, (sum / count as f64) as f32);
+        }
+    };
+    let tall = v.len() / wide;
+    let (mut across, mut out) = (vec![0.0; v.len()], vec![0.0; v.len()]);
+    for y in 0..tall {
+        line(&|i| v[y * wide + i], wide, &mut |i, n| across[y * wide + i] = n);
+    }
+    for x in 0..wide {
+        line(&|i| across[i * wide + x], tall, &mut |i, n| out[i * wide + x] = n);
+    }
+    out
 }
 
 /// Every true one makes those beside it true, `by` to both sides.
@@ -250,8 +299,13 @@ mod tests {
 
     #[test]
     fn cuts_with_soft_edges() {
-        let cut = seen()[0].cut(100, 100);
-        assert!(cut[50 * 100 + 80] > 250 && cut[50 * 100 + 20] < 5);
+        let cut = seen()[0].cut(&[90; 30_000], 100, 100);
+        assert!(cut[50 * 100 + 80] > 250 && cut[50 * 100 + 20] < 5, "{}", cut[50 * 100 + 80]);
         assert!(cut.iter().any(|v| (40..215).contains(v)));
+        // The dog is dark, and a little wider than the network says.
+        let photo: Vec<u8> = (0..10_000).flat_map(|i| [if (66..94).contains(&(i % 100)) && (36..64).contains(&(i / 100)) { 20 } else { 230 }; 3]).collect();
+        let cut = seen()[0].cut(&photo, 100, 100);
+        assert!(cut[50 * 100 + 67] > cut[50 * 100 + 64] + 60, "{} {}", cut[50 * 100 + 67], cut[50 * 100 + 64]);
+        assert_eq!(soft(&[0.0, 3.0, 0.0, 0.0], 4, 1), [1.5, 1.0, 1.0, 0.0]);
     }
 }
