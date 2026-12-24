@@ -229,9 +229,11 @@ def photos_there(app):
     return 30
 
 
-def still(app, seconds):
-    """Milliseconds until the picture is the final one, with no photo missing."""
+def still(app, seconds, *how):
+    """Milliseconds from this click until the picture is the final one, with
+    no photo missing."""
     began, shots = time.time(), []
+    app.x(*how)
     while time.time() - began < seconds:
         now = time.time()
         shots.append((now, app.shot().crop((290, 80, W - 70, H - 20)).tobytes()))
@@ -313,8 +315,8 @@ def measure(base):
     app.x("key", "Escape")
     time.sleep(1)
 
-    app.x("mousemove", "--window", app.w, W - 32, 480, "click", 1)  # a year on the right
-    got["jump"] = still(app, 3)
+    # A year on the right.
+    got["jump"] = still(app, 3, "mousemove", "--window", app.w, W - 32, 480, "click", 1)
     app.shot().save(base / "jump.png")
 
     app.x("mousemove", "--window", app.w, 420, 350, "click", 1)
