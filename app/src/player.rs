@@ -200,6 +200,10 @@ impl Player {
     }
 
     fn load(self: &Rc<Self>, file: &str) -> gtk::MediaFile {
+        // GTK plays with the same GStreamer: it can't reach the web either.
+        if let Err(e) = yaad_film::ready() {
+            eprintln!("yaad: videos: {e}");
+        }
         let film = gtk::MediaFile::for_filename(file);
         film.set_muted(self.quiet.get());
         self.quarters.set(yaad_scan::film::quarters(file.as_ref()));

@@ -22,6 +22,33 @@ mod cut;
 
 pub use cut::{Paint, Plan, cut};
 
+/// Starts GStreamer, without the parts that reach other computers. A file can
+/// be named like a video and be a list of web addresses: GStreamer would go
+/// there, and whoever made it would see who looks. Call this before anything
+/// else in the program uses GStreamer.
+pub fn ready() -> Result<(), String> {
+    static DONE: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    let start = || {
+        gst::init().map_err(|e| e.to_string())?;
+        let all = gst::Registry::get();
+        for f in all.features(gst::ElementFactory::static_type()) {
+            if f.downcast_ref::<gst::ElementFactory>().is_some_and(goes_out) {
+                all.remove_feature(&f);
+            }
+        }
+        Ok(())
+    };
+    DONE.get_or_init(start).clone()
+}
+
+fn goes_out(f: &gst::ElementFactory) -> bool {
+    let kind = f.metadata("klass").unwrap_or_default();
+    // Those with an address other than a file's: http, rtsp, smb and more.
+    let here = |p: &str| ["file", "fd", "data", "appsrc"].contains(&p);
+    let from = f.uri_type() == gst::URIType::Src && !f.uri_protocols().iter().all(|p| here(p));
+    from || kind.contains("Adaptive") || kind.contains("Network")
+}
+
 /// The first picture, or a later one if that is only dark, with at most `size`
 /// pixels on its long side.
 pub fn look(path: &Path, size: u32, patience: Duration) -> Result<Look, String> {
@@ -35,7 +62,7 @@ pub fn still(path: &Path, size: u32, at: f64, patience: Duration) -> Result<Look
 
 fn see(path: &Path, size: u32, at: Option<f64>, patience: Duration) -> Result<Look, String> {
     let bad = |e: &dyn std::fmt::Display| e.to_string();
-    gst::init().map_err(|e| bad(&e))?;
+    ready()?;
     let until = Instant::now() + patience;
     // Made small first: turning and changing the colours is less work then.
     let line = gst::parse::launch(&format!(
@@ -146,7 +173,7 @@ mod tests {
 
     /// Two seconds of black, then two of green, 300 pixels wide.
     fn film(at: &Path) -> bool {
-        gst::init().unwrap();
+        ready().unwrap();
         let line = gst::parse::launch(&format!(
             "concat name=c ! videoconvert ! jpegenc ! avimux ! filesink location={} \
              videotestsrc pattern=black num-buffers=20 ! video/x-raw,width=300,height=200,framerate=10/1 ! c. \
@@ -199,5 +226,24 @@ mod tests {
         assert!(look(&junk, 90, Duration::from_secs(10)).is_err());
         assert!(look(&dir.join("none.mp4"), 90, Duration::from_secs(10)).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_list_of_addresses_is_no_video() {
+        let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        web.set_nonblocking(true).unwrap();
+        let at = format!("http://{}", web.local_addr().unwrap());
+        let d = std::env::temp_dir().join(format!("yaad-film-list-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let hls = format!("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n{at}/a.ts\n#EXT-X-ENDLIST\n");
+        let dash = format!("<?xml version=\"1.0\"?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" mediaPresentationDuration=\"PT4S\"><BaseURL>{at}/</BaseURL><Period><AdaptationSet mimeType=\"video/mp4\"><Representation id=\"1\" bandwidth=\"1000\" codecs=\"avc1.4d401e\"><BaseURL>a.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>");
+        for (name, text) in [("a.mp4", &hls), ("b.mov", &hls), ("c.mkv", &dash), ("d.webm", &dash)] {
+            let file = d.join(name);
+            std::fs::write(&file, text).unwrap();
+            assert!(look(&file, 64, Duration::from_secs(4)).is_err());
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(web.accept().is_err(), "nobody was asked");
+        assert!(gst::ElementFactory::find("souphttpsrc").is_none() && gst::ElementFactory::find("filesrc").is_some());
     }
 }

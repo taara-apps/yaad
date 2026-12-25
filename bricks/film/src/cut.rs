@@ -31,7 +31,7 @@ type No = Box<dyn std::error::Error + Send + Sync>;
 /// Write it to `to`, with the ending that fits: `.mp4`, or `.webm` on a
 /// computer that can't make the other. `tell` hears how much is done, 0 to 1.
 pub fn cut(from: &Path, to: &Path, plan: &Plan, stop: &AtomicBool, tell: impl Fn(f64)) -> Result<PathBuf, String> {
-    gst::init().map_err(|e| e.to_string())?;
+    crate::ready()?;
     let part = to.with_added_extension("part");
     let done = make(from, &part, plan, stop, tell);
     let ending = match done {
