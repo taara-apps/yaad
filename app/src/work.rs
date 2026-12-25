@@ -91,7 +91,7 @@ impl Work {
         let learner = std::thread::spawn(move || {
             gentle::background();
             if let Ok(lib) = Library::open(&db).and_then(|l| l.in_a_hurry().map(|()| l)) {
-                Learner { lib, tell, stop: stopped, photo: cache.join("for-models.jpg"), thumbs: cache.join("thumbs") }.run(&lessons);
+                Learner { lib, tell, stop: stopped, photo: cache.join("for-models.jpg"), thumbs: cache.join("thumbs"), broken: HashSet::new() }.run(&lessons);
             }
         });
         Work { files, learn, stop, learner: Some(learner).into() }
@@ -486,6 +486,8 @@ struct Learner {
     /// The copy the model gets to see.
     photo: PathBuf,
     thumbs: PathBuf,
+    /// Files that can't be read: the number, and when it changed.
+    broken: HashSet<(i64, i64)>,
 }
 
 impl Learner {
@@ -594,9 +596,12 @@ impl Learner {
         let mut open = None;
         let id = eyes.pair.set.id;
         let one = |me: &mut Learner, (photo, path, ..): &Photo| {
-            let found = ready(&mut open, || eyes::Open::new(eyes.pair, limits.threads))?.look(Path::new(path));
+            let open = ready(&mut open, || eyes::Open::new(eyes.pair, limits.threads))?;
+            let Ok(copy) = eyes::Open::copy(Path::new(path)) else { return Ok(false) };
+            let found = open.look(&copy)?;
             // The photo may have left the library meanwhile.
-            found.map(|f| drop(me.lib.set_faces(*photo, id, &f)))
+            drop(me.lib.set_faces(*photo, id, &found));
+            Ok(true)
         };
         self.each("People", id, limits, one, |me| me.group(eyes, false))
     }
@@ -607,10 +612,10 @@ impl Learner {
         let one = |me: &mut Learner, (photo, path, modified, _): &Photo| {
             let seer = ready(&mut seer, || Seer::new(set, limits.threads))?;
             // The window needs that copy, too.
-            let copy = yaad_thumb::cached(&me.thumbs, Path::new(path), *modified, SIZE, crate::photo::make)?;
+            let Ok(copy) = yaad_thumb::cached(&me.thumbs, Path::new(path), *modified, SIZE, crate::photo::make) else { return Ok(false) };
             let about = seer.look(&copy)?;
             drop(me.lib.set_meaning(*photo, set.id, &about));
-            Ok(())
+            Ok(true)
         };
         self.each("Search", set.id, limits, one, |me| {
             say(&me.tell, Event::Scenes);
@@ -618,18 +623,21 @@ impl Learner {
     }
 
     /// Goes through the photos that `source` hasn't seen, newest first. `show`
-    /// is called soon, then less and less often, and at the end.
+    /// is called soon, then less and less often, and at the end. `one` says
+    /// false when the file can't be read: a computer without the codec for a
+    /// phone's videos has hundreds of those, and the model can't help it.
     fn each(
         &mut self,
         name: &str,
         source: &str,
         limits: Limits,
-        mut one: impl FnMut(&mut Learner, &Photo) -> Result<(), String>,
+        mut one: impl FnMut(&mut Learner, &Photo) -> Result<bool, String>,
         show: impl Fn(&mut Learner),
     ) -> Result<(), String> {
         let doubles = doubles(&self.lib).map_err(|e| e.to_string())?;
         let mut new = self.lib.unseen(source).map_err(|e| e.to_string())?;
-        new.retain(|p| !doubles.contains(&p.1));
+        // Those that can't be read are tried again when Yaad starts.
+        new.retain(|p| !doubles.contains(&p.1) && !self.broken.contains(&(p.0, p.2)));
         let (mut told, mut shown, mut every) = (None::<Instant>, Instant::now(), 10);
         let (mut cooled, mut failed, mut done) = (false, 0, 0);
         for (n, photo) in new.iter().enumerate() {
@@ -641,10 +649,11 @@ impl Learner {
                 told = Some(Instant::now());
             }
             match one(self, photo) {
-                Ok(()) => (failed, done) = (0, done + 1),
+                Ok(true) => (failed, done) = (0, done + 1),
+                Ok(false) => drop(self.broken.insert((photo.0, photo.2))),
                 Err(e) => {
                     failed += 1;
-                    // One photo can be broken, but not so many.
+                    // A model can fail at one photo, but not at so many.
                     if failed == 20 {
                         return Err(e);
                     }
@@ -766,5 +775,48 @@ mod tests {
         let found: Vec<PathBuf> = ["trip/a.jpg", "copy.jpg", "here.jpg"].iter().map(|n| at(n).into()).collect();
         // A copy is a new photo: the first one is still there.
         assert_eq!(moves(files, &found), [(at("old/a.jpg"), at("trip/a.jpg"))]);
+    }
+
+    #[test]
+    fn files_that_cannot_be_read_do_not_stop_a_model() {
+        let d = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(&d.path().join("library.db")).unwrap();
+        // The newest come first: 25 videos without a codec, then the photos.
+        let file = |n: i64| New {
+            path: format!("/{n}"),
+            size: 1,
+            modified: n,
+            taken: format!("2026-01-{:02} 10:00:00", n + 1),
+            width: 4,
+            height: 3,
+            length: (n >= 5).then_some(1.0),
+            ..New::default()
+        };
+        lib.put(&(0..30).map(file).collect::<Vec<_>>()).unwrap();
+        let (tell, _heard) = async_channel::unbounded();
+        let (photo, thumbs) = (d.path().join("photo.jpg"), d.path().join("thumbs"));
+        let mut l = Learner { lib, tell, stop: Arc::default(), photo, thumbs, broken: HashSet::new() };
+        let limits = Limits { plugged: false, cool: false, threads: 1 };
+        let mut seen = Vec::new();
+        l.each("Test", "@test", limits, |_, p| {
+            seen.push(p.2);
+            Ok(p.2 < 5)
+        }, |_| ()).unwrap();
+        assert_eq!(seen.len(), 30);
+        // They are left alone until Yaad starts again.
+        seen.clear();
+        l.each("Test", "@test", limits, |_, p| {
+            seen.push(p.2);
+            Ok(true)
+        }, |_| ()).unwrap();
+        assert_eq!(seen, [4, 3, 2, 1, 0]);
+        // A model that fails at everything does stop.
+        l.broken.clear();
+        let mut asked = 0;
+        let done = l.each("Test", "@test", limits, |_, _| {
+            asked += 1;
+            Err("no".into())
+        }, |_| ());
+        assert_eq!((done, asked), (Err("no".into()), 20));
     }
 }

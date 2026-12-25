@@ -170,10 +170,14 @@ impl Open {
         Ok(Open { find: [find()?, find()?], know: Net::open(&knower, threads)?, kind: pair.kind })
     }
 
-    pub fn look(&mut self, photo: &Path) -> Result<Vec<Found>, String> {
-        let img = crate::photo::make(photo, SIDES[0])?;
+    /// The copy of a photo that `look` wants.
+    pub fn copy(photo: &Path) -> Result<Pixels, String> {
+        crate::photo::make(photo, SIDES[0])
+    }
+
+    pub fn look(&mut self, img: &Pixels) -> Result<Vec<Found>, String> {
         let small = yaad_thumb::fit(img.clone(), SIDES[1]);
-        let whole = picture(&img);
+        let whole = picture(img);
         let mut nets = self.find.iter_mut();
         let faces = yaad_faces::find(&[whole, picture(&small)], |shape, numbers| {
             nets.next().ok_or("too many sizes")?.run(shape, numbers)
