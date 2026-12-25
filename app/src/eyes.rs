@@ -202,6 +202,10 @@ impl Open {
 /// photos of crews, all the wrong groups were made of those.
 const SURE: f64 = 0.85;
 
+/// Goes up when `yaad_faces::group` gets better. Then all that Yaad guessed is
+/// guessed again, once. What somebody said stays.
+pub const WAY: u32 = 1;
+
 /// Says which faces are of one person. `anew`: from the beginning, because
 /// something else was chosen for it.
 pub fn group(lib: &mut Library, eyes: &Eyes, anew: bool) -> Result<(), yaad_library::Error> {
@@ -218,6 +222,7 @@ pub fn group(lib: &mut Library, eyes: &Eyes, anew: bool) -> Result<(), yaad_libr
             photo: l.face.photo,
             numbers: &l.numbers,
             person: l.face.person,
+            said: l.said,
             not: &l.not,
             before: l.face.group.filter(|_| !anew),
         })

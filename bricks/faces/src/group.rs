@@ -11,6 +11,8 @@ pub struct Known<'a> {
     pub numbers: &'a [f32],
     /// The person, if that was said before. It stays.
     pub person: Option<i64>,
+    /// Somebody said so. Otherwise it was a guess.
+    pub said: bool,
     /// People it isn't, because somebody said so.
     pub not: &'a [i64],
     /// The group it was in before. Faces that were together stay together,
@@ -42,12 +44,24 @@ struct Group {
     sum: Vec<f32>,
     photos: HashSet<i64>,
     person: Option<i64>,
+    /// Those that somebody said are of this person.
+    said: Vec<usize>,
     not: HashSet<i64>,
 }
+
+/// How many of the faces that somebody named a new one is compared with.
+const CLOSEST: usize = 5;
+/// How much more alike than `limit` those have to be. Measured in a library
+/// with 6 people: of 365 names that were hidden, 277 were found again and none
+/// was wrong. With the average of all faces it was 28.
+const CLOSER: f32 = 0.05;
 
 impl Group {
     fn add(&mut self, i: usize, f: &Known) {
         self.faces.push(i);
+        if f.said {
+            self.said.push(i);
+        }
         self.photos.insert(f.photo);
         self.not.extend(f.not);
         self.sum.iter_mut().zip(f.numbers).for_each(|(s, n)| *s += n);
@@ -66,6 +80,24 @@ impl Group {
     fn alike(&self, o: &Group) -> f32 {
         alike(&self.sum, &o.sum) / (self.faces.len() * o.faces.len()) as f32
     }
+
+    /// How alike new faces are to the person that one of these is: `None` if
+    /// none is, or too few faces are known. The average of all says little
+    /// about somebody in very many photos, who looks different in each. So
+    /// the faces most like it count, and only those that somebody named: one
+    /// wrong guess would bring the next.
+    fn close(&self, o: &Group, faces: &[Known]) -> Option<f32> {
+        let (known, new) = if self.person.is_some() { (self, o) } else { (o, self) };
+        if known.said.len() < CLOSEST {
+            return None;
+        }
+        let one = |f: &usize| {
+            let mut all: Vec<f32> = known.said.iter().map(|k| alike(faces[*k].numbers, faces[*f].numbers)).collect();
+            all.select_nth_unstable_by(CLOSEST - 1, |x, y| y.total_cmp(x));
+            all[..CLOSEST].iter().sum::<f32>() / CLOSEST as f32
+        };
+        Some(new.faces.iter().map(one).sum::<f32>() / new.faces.len() as f32)
+    }
 }
 
 /// How many of the faces most like it are looked at for each face. A person
@@ -75,6 +107,7 @@ const NEAREST: usize = 40;
 /// Puts the faces of one person together: a number for each face, the same one
 /// for the same person. The faces of two groups have to be `limit` alike on
 /// average, not only the nearest two, so one odd photo can't join two people.
+/// For a person with some named faces, those are what counts.
 pub fn group(faces: &[Known], limit: f32) -> Vec<usize> {
     let mut at: Vec<usize> = Vec::with_capacity(faces.len());
     let mut groups = begin(faces, |new, f| match (f.person, f.before) {
@@ -101,7 +134,7 @@ pub fn group(faces: &[Known], limit: f32) -> Vec<usize> {
         }
         pairs.append(&mut near);
     }
-    join(&mut groups, &mut at, pairs, limit);
+    join(faces, &mut groups, &mut at, pairs, limit);
     // Then the groups that are left, each as a whole.
     loop {
         let left: Vec<usize> = (0..groups.len()).filter(|g| groups[*g].is_some()).collect();
@@ -110,13 +143,16 @@ pub fn group(faces: &[Known], limit: f32) -> Vec<usize> {
             let x = groups[a].as_ref().expect("it's left");
             for &b in &left[n + 1..] {
                 let y = groups[b].as_ref().expect("it's left");
-                let how = x.alike(y);
-                if how >= limit && x.may(y) {
+                if !x.may(y) {
+                    continue;
+                }
+                let (how, least) = x.close(y, faces).map_or_else(|| (x.alike(y), limit), |how| (how, limit + CLOSER));
+                if how >= least {
                     pairs.push((how, x.faces[0] as u32, y.faces[0] as u32));
                 }
             }
         }
-        if pairs.is_empty() || !join(&mut groups, &mut at, pairs, limit) {
+        if pairs.is_empty() || !join(faces, &mut groups, &mut at, pairs, limit) {
             return at;
         }
     }
@@ -134,6 +170,7 @@ fn begin<K: std::hash::Hash + Eq>(faces: &[Known], key: impl Fn(usize, &Known) -
                 sum: vec![0.0; f.numbers.len()],
                 photos: HashSet::new(),
                 person: f.person,
+                said: vec![],
                 not: HashSet::new(),
             }));
         }
@@ -144,7 +181,7 @@ fn begin<K: std::hash::Hash + Eq>(faces: &[Known], key: impl Fn(usize, &Known) -
 }
 
 /// Joins the groups of pairs of faces, the most alike first. False if none fit.
-fn join(groups: &mut [Option<Group>], at: &mut [usize], mut pairs: Vec<(f32, u32, u32)>, limit: f32) -> bool {
+fn join(faces: &[Known], groups: &mut [Option<Group>], at: &mut [usize], mut pairs: Vec<(f32, u32, u32)>, limit: f32) -> bool {
     pairs.sort_by(|x, y| y.0.total_cmp(&x.0).then((x.1, x.2).cmp(&(y.1, y.2))));
     let mut any = false;
     // A pair that didn't fit at first can fit when its groups have grown.
@@ -160,8 +197,10 @@ fn join(groups: &mut [Option<Group>], at: &mut [usize], mut pairs: Vec<(f32, u32
             if !x.may(y) {
                 return false;
             }
-            if x.alike(y) < limit {
-                return true;
+            match x.close(y, faces) {
+                Some(how) if how < limit + CLOSER => return false,
+                None if x.alike(y) < limit => return true,
+                _ => {}
             }
             let (to, from) = if x.faces.len() < y.faces.len() { (b, a) } else { (a, b) };
             let from = groups[from].take().expect("both are there");
@@ -171,6 +210,7 @@ fn join(groups: &mut [Option<Group>], at: &mut [usize], mut pairs: Vec<(f32, u32
             to.faces.extend(from.faces);
             to.photos.extend(from.photos);
             to.not.extend(from.not);
+            to.said.extend(from.said);
             to.person = to.person.or(from.person);
             joined = true;
             false

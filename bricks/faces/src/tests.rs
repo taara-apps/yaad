@@ -109,7 +109,7 @@ fn a_chain_is_not_a_person() {
 fn what_was_said_is_kept_in_mind() {
     let faces = [near(0.0), near(0.02), near(0.3), near(0.32)];
     let not = [7];
-    let k = |i: usize, person, not| Known { photo: i as i64, numbers: &faces[i], person, not, before: None };
+    let k = |i: usize, person, not| Known { photo: i as i64, numbers: &faces[i], person, said: false, not, before: None };
     // Alike, but somebody said that it isn't.
     let g = group(&[k(0, Some(7), &[]), k(1, None, &not)], 0.9);
     assert_ne!(g[0], g[1]);
@@ -140,4 +140,18 @@ fn a_person_in_very_many_photos_is_one_group() {
     let k: Vec<Known> = faces.iter().enumerate().map(|(i, n)| Known { photo: i as i64, numbers: n, ..Known::default() }).collect();
     let g = group(&k, 0.9);
     assert!(g.iter().all(|x| *x == g[0]));
+}
+
+#[test]
+fn somebody_who_looks_different_in_each_photo_is_found() {
+    // Two sides of one person, five faces each: the average is far from both.
+    let faces: Vec<_> = (0..10).map(|i| near((i / 5) as f32 * 1.4 + i as f32 * 0.001)).chain([near(0.02), near(0.7)]).collect();
+    let known = |said| {
+        let one = |i: usize| Known { photo: i as i64, numbers: &faces[i], person: (i < 10).then_some(7), said: said && i < 10, ..Known::default() };
+        group(&(0..12).map(one).collect::<Vec<_>>(), 0.9)
+    };
+    let g = known(true);
+    assert!(g[10] == g[0] && g[11] != g[0], "like one side, and between the two");
+    // Guesses bring nobody.
+    assert_ne!(known(false)[10], g[0]);
 }

@@ -65,6 +65,8 @@ pub struct Settings {
     pub updates: bool,
     /// When it last looked, in seconds since 1970.
     pub checked: i64,
+    /// The way in which the faces were put together: see `eyes::WAY`.
+    pub way: u32,
 }
 
 impl Default for Settings {
@@ -102,6 +104,7 @@ impl Default for Settings {
             share_small: false,
             updates: false,
             checked: 0,
+            way: 0,
         }
     }
 }

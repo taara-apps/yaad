@@ -515,6 +515,12 @@ impl Ui {
         ui.reload();
         ui.send_folder();
         ui.send_models();
+        let old = ui.settings.borrow().way < crate::eyes::WAY;
+        if old && crate::eyes::Eyes::of(&ui.settings.borrow()).is_some() {
+            ui.work.group(true);
+            ui.settings.borrow_mut().way = crate::eyes::WAY;
+            ui.settings.borrow().save();
+        }
         ui.empty_trash();
         Ok(ui)
     }

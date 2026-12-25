@@ -171,6 +171,8 @@ pub struct Found {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Likeness {
     pub face: Face,
+    /// Somebody said who it is. Otherwise its person is a guess.
+    pub said: bool,
     pub numbers: Vec<f32>,
     /// People it isn't.
     pub not: Vec<i64>,
@@ -702,15 +704,15 @@ impl Library {
         while let Some(r) = rows.next()? {
             apart.entry(r.get(0)?).or_default()[usize::from(r.get::<_, bool>(2)?)].push(r.get(1)?);
         }
-        let mut numbers: HashMap<i64, Vec<f32>> = self
+        let mut numbers: HashMap<i64, (Vec<f32>, bool)> = self
             .db
-            .prepare("SELECT id, numbers FROM faces WHERE source = ?")?
-            .query_map([source], |r| Ok((r.get(0)?, floats(&r.get::<_, Vec<u8>>(1)?))))?
+            .prepare("SELECT id, numbers, person IS NOT NULL AND NOT guess FROM faces WHERE source = ?")?
+            .query_map([source], |r| Ok((r.get(0)?, (floats(&r.get::<_, Vec<u8>>(1)?), r.get(2)?))))?
             .collect::<Result<_>>()?;
         let all = self.faces()?.into_iter().filter_map(|face| {
-            let numbers = numbers.remove(&face.id)?;
+            let (numbers, said) = numbers.remove(&face.id)?;
             let [unsure, not] = apart.remove(&face.id).unwrap_or_default();
-            Some(Likeness { face, numbers, not, unsure })
+            Some(Likeness { face, said, numbers, not, unsure })
         });
         Ok(all.collect())
     }
