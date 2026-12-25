@@ -627,7 +627,7 @@ impl Ui {
         if turn && *self.page.borrow() == Page::Search {
             self.later();
         }
-        if *self.page.borrow() == Page::People && self.state.borrow().people.is_empty() {
+        if *self.page.borrow() == Page::People {
             self.later();
         }
     }
@@ -1523,7 +1523,14 @@ impl Ui {
             }
             Page::People => {
                 let n = crate::people::covers(&state).len();
-                ("People".into(), if n == 0 { String::new() } else { format!("{n} {}", if n == 1 { "person" } else { "people" }) })
+                let learning = self.learning.borrow();
+                // Without anybody, the page itself says it.
+                ("People".into(), match (n, learning.strip_prefix("People: ")) {
+                    (0, _) => String::new(),
+                    (_, Some(left)) => format!("Looking for people: {left}"),
+                    (1, None) => "1 person".into(),
+                    (n, None) => format!("{n} people"),
+                })
             }
             Page::Person(who) => {
                 let name = state.person(*who).map(|p| p.name.clone()).filter(|n| !n.is_empty());
