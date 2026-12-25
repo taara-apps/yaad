@@ -17,7 +17,8 @@ pub struct Settings {
     pub style: String,
     pub stack: bool,
     pub watch: bool,
-    /// Write names, tags and places to files beside the photos.
+    /// Write names, tags and places to files beside the photos. Off until
+    /// somebody asks for it: nobody expects new files in their folder.
     pub labels: bool,
     pub plugged: bool,
     /// Pause the models while the processor is hot.
@@ -75,7 +76,7 @@ impl Default for Settings {
             style: "system".into(),
             stack: true,
             watch: true,
-            labels: true,
+            labels: false,
             plugged: true,
             cool: true,
             power: "auto".into(),

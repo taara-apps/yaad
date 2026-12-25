@@ -49,8 +49,8 @@ when you empty it, the file moves to the computer's own Trash.
   nothing on the card. Phones have not been tested yet
 - A locked album that is encrypted, for photos that only you should see. They leave the photo folder and
   show nowhere else. Nobody can reset the PIN: without it the photos are lost
-- Names, tags and places are also written to XMP files beside the photos, for apps like darktable and
-  digiKam. Yaad never changes a file that another app made. You can turn this off
+- Names, tags and places can also go to XMP files beside the photos, for apps like darktable and
+  digiKam. Yaad never changes a file that another app made. It is off until you turn it on
 - A check for new versions, when you ask or once a day. It is off until you turn it on
 - Light and dark styles, and layouts for phones and tablets
 - People: Yaad groups the faces in your photos, and you give the names. It needs a download of 39 MB,
