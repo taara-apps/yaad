@@ -347,6 +347,28 @@ mod tests {
     }
 
     #[test]
+    fn india_is_as_on_its_own_maps() {
+        let w = world();
+        type P = (f64, f64);
+        let side = |a: P, b: P, c: P| (b.0 - a.0) * (c.1 - a.1) > (b.1 - a.1) * (c.0 - a.0);
+        let cross = |a: P, b: P, c: P, d: P| side(a, b, c) != side(a, b, d) && side(c, d, a) != side(c, d, b);
+        let wide = |p: (f32, f32)| (f64::from(p.0), f64::from(p.1));
+        let apart = |a: P, b: P| {
+            let (a, b) = (flat(a.0, a.1), flat(b.0, b.1));
+            w.borders.iter().chain(&w.disputed).any(|l| l.windows(2).any(|s| cross(a, b, wide(s[0]), wide(s[1]))))
+        };
+        let (srinagar, leh, delhi) = ((34.08, 74.80), (34.16, 77.58), (28.61, 77.21));
+        // Muzaffarabad, Gilgit, the Siachen Glacier, Aksai Chin; and Arunachal Pradesh.
+        for (a, b) in [(srinagar, (34.37, 73.55)), (srinagar, (35.92, 74.31)), (leh, (35.42, 77.1)), (leh, (35.2, 79.2)), (srinagar, delhi), ((27.1, 93.6), (28.7, 95.9))] {
+            assert!(!apart(a, b), "{a:?} {b:?}");
+        }
+        // Lahore, Kathmandu, Lhasa; and China, where two of the lines were joined.
+        for (a, b) in [((31.63, 74.87), (31.52, 74.35)), (delhi, (27.71, 85.32)), ((28.7, 95.9), (29.65, 91.14)), ((35.3, 77.65), (36.6, 77.65))] {
+            assert!(apart(a, b), "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
     fn pins_do_not_cover_each_other() {
         let p = pins(&[(0.0, 0.0, 1), (10.0, 0.0, 5), (100.0, 0.0, 2)], 50.0);
         assert_eq!(p, [Pin { x: 10.0, y: 0.0, of: vec![1, 0] }, Pin { x: 100.0, y: 0.0, of: vec![2] }]);

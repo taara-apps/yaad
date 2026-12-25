@@ -97,4 +97,4 @@ GPL-3.0-or-later, see [COPYING](COPYING). The Lexend typeface is under the SIL O
 The names of places are from [GeoNames](https://www.geonames.org), under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); we left out small places and parts of
 cities. The outlines on the map are from [Natural Earth](https://www.naturalearthdata.com), in the
-public domain. The street map is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+public domain, with the borders of India as on its official maps. The street map is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).

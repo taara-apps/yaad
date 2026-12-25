@@ -7,6 +7,7 @@ files that the brick `place` carries. Needs `pip install shapely`.
 FOLDER holds, from download.geonames.org/export/dump: cities500.txt,
 admin1CodesASCII.txt, countryInfo.txt; and from Natural Earth, as GeoJSON:
 ne_50m_land, ne_50m_lakes, ne_50m_admin_0_boundary_lines_land,
+ne_50m_admin_0_boundary_lines_disputed_areas,
 ne_50m_admin_1_states_provinces_lines.
 """
 import json
@@ -17,7 +18,7 @@ import unicodedata
 import zlib
 from pathlib import Path
 
-from shapely.geometry import shape
+from shapely.geometry import LineString, Point, box, mapping, shape
 
 FROM = Path(sys.argv[1])
 TO = Path(__file__).parent.parent / "bricks/place/data"
@@ -129,10 +130,39 @@ def towns():
     print(len(all), "towns in", len(spots), "regions")
 
 
-def lines(name, keep=lambda p: True):
+def features(name):
+    return json.loads((FROM / f"{name}.geojson").read_text())["features"]
+
+
+def borders():
+    """Those between countries. India's are the ones on its own official maps:
+    Natural Earth says for each line how India sees it."""
+    sure = "International boundary (verify)"
+    india = box(66, 5, 99, 39)
+    out, own = [], []
+    for name in ["ne_50m_admin_0_boundary_lines_land", "ne_50m_admin_0_boundary_lines_disputed_areas"]:
+        for f in features(name):
+            p, claim = f["properties"], name.endswith("areas")
+            if f["geometry"] and shape(f["geometry"]).intersects(india):
+                p["FEATURECLA"] = p["FCLASS_IN"] or ("Unrecognized" if claim else sure)
+                if claim and p["FEATURECLA"] == sure:
+                    own.append(shape(f["geometry"]))
+            elif claim:
+                continue
+            if p["FEATURECLA"] != "Unrecognized":
+                out.append(f)
+    # Near the Siachen Glacier two of the lines don't meet.
+    glacier = box(77.2, 35.2, 78.2, 35.9)
+    west, east = sorted((g for g in own if g.intersects(glacier)), key=lambda g: g.bounds[0])
+    ends = [min((Point(g.coords[i]) for i in (0, -1)), key=Point(77.7, 35.5).distance) for g in (west, east)]
+    out.append({"properties": {"FEATURECLA": sure}, "geometry": mapping(LineString(ends))})
+    return out
+
+
+def lines(name, keep=lambda p: True, all=None):
     """In hundredths of a degree, simplified a little."""
     out = []
-    for f in json.loads((FROM / f"{name}.geojson").read_text())["features"]:
+    for f in all or features(name):
         if not f["geometry"] or not keep(f["properties"]):
             continue
         g = shape(f["geometry"]).simplify(0.015)
@@ -162,12 +192,12 @@ def lines(name, keep=lambda p: True):
 
 def world():
     sure = lambda p: p["FEATURECLA"] == "International boundary (verify)"
-    border = "ne_50m_admin_0_boundary_lines_land"
+    all = borders()
     pack("world.bin", [
         lines("ne_50m_land"),
         lines("ne_50m_lakes", lambda p: p["scalerank"] <= 1),
-        lines(border, sure),
-        lines(border, lambda p: not sure(p)),
+        lines("borders", sure, all),
+        lines("borders that are not agreed on", lambda p: not sure(p), all),
         lines("ne_50m_admin_1_states_provinces_lines"),
     ])
 
