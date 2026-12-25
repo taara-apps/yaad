@@ -76,7 +76,7 @@ impl Sheet {
         let mut out = vec![0.0; 3 * self.width * self.height];
         for (c, plane) in out.chunks_exact_mut(self.width * self.height).enumerate() {
             for (to, from) in plane.chunks_exact_mut(self.width).zip(p.rgb.chunks_exact(p.width * 3)) {
-                for (to, from) in to.iter_mut().zip(from.chunks_exact(3)) {
+                for (to, from) in to.iter_mut().zip(from.as_chunks::<3>().0) {
                     *to = f32::from(from[2 - c]);
                 }
             }

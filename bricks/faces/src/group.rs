@@ -28,9 +28,9 @@ pub fn unit(mut numbers: Vec<f32>) -> Vec<f32> {
 fn alike(a: &[f32], b: &[f32]) -> f32 {
     // In eights: the compiler then does eight at once.
     let mut sum = [0.0; 8];
-    let (a8, b8) = (a.chunks_exact(8), b.chunks_exact(8));
-    let rest: f32 = a8.remainder().iter().zip(b8.remainder()).map(|(a, b)| a * b).sum();
-    for (a, b) in a8.zip(b8) {
+    let ((a8, a_rest), (b8, b_rest)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    let rest: f32 = a_rest.iter().zip(b_rest).map(|(a, b)| a * b).sum();
+    for (a, b) in a8.iter().zip(b8) {
         (0..8).for_each(|i| sum[i] += a[i] * b[i]);
     }
     sum.iter().sum::<f32>() + rest

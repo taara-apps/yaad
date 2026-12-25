@@ -21,7 +21,9 @@ pub fn look(rgb: &[u8]) -> Option<Look> {
         return None;
     }
     let grey: Vec<f64> = rgb
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|p| 0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2]))
         .collect();
     Some(Look {
@@ -71,7 +73,7 @@ fn sharpness(grey: &[f64]) -> f64 {
 pub fn blur(rgb: &[u8], width: usize) -> Option<f64> {
     const TILE: usize = 48;
     let height = rgb.len() / 3 / width.max(1);
-    let grey: Vec<f32> = rgb.chunks_exact(3).map(|p| (77.0 * f32::from(p[0]) + 150.0 * f32::from(p[1]) + 29.0 * f32::from(p[2])) / 256.0).collect();
+    let grey: Vec<f32> = rgb.as_chunks::<3>().0.iter().map(|p| (77.0 * f32::from(p[0]) + 150.0 * f32::from(p[1]) + 29.0 * f32::from(p[2])) / 256.0).collect();
     let (soft, softer) = { let a = smooth(&grey, width, height, 1); let b = smooth(&a, width, height, 2); (a, b) };
     let mut tiles = Vec::new();
     for y in (4..height.saturating_sub(TILE + 4)).step_by(TILE / 2) {
@@ -116,7 +118,7 @@ fn smooth(grey: &[f32], width: usize, height: usize, n: usize) -> Vec<f32> {
 
 fn colours(rgb: &[u8]) -> Vec<&'static str> {
     let mut count: Vec<(&'static str, usize)> = Vec::new();
-    for name in rgb.chunks_exact(3).filter_map(|p| colour(p[0], p[1], p[2])) {
+    for name in rgb.as_chunks::<3>().0.iter().filter_map(|p| colour(p[0], p[1], p[2])) {
         match count.iter_mut().find(|c| c.0 == name) {
             Some(c) => c.1 += 1,
             None => count.push((name, 1)),

@@ -29,7 +29,7 @@ pub fn small(numbers: &[f32]) -> Vec<u8> {
 pub fn fits(words: &[f32], photo: &[u8]) -> f32 {
     // In eights: the compiler then does eight at once.
     let (mut dot, mut own) = ([0.0f32; 8], [0i32; 8]);
-    for (w, p) in words.chunks_exact(8).zip(photo.chunks_exact(8)) {
+    for (w, p) in words.as_chunks::<8>().0.iter().zip(photo.as_chunks::<8>().0) {
         for i in 0..8 {
             let n = p[i] as i8;
             dot[i] += w[i] * f32::from(n);
