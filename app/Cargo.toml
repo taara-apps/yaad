@@ -4,6 +4,8 @@ description = "Keep your photos close"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+# For `cargo run`: the command-line tool is there, too.
+default-run = "yaad"
 license.workspace = true
 repository.workspace = true
 
