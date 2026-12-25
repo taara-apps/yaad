@@ -916,7 +916,8 @@ impl Grid {
             return button.upcast();
         }
         crate::dialogs::named(&button, &format!("Face with no name, {}", c.sub));
-        let all = gtk::Box::builder().orientation(gtk::Orientation::Vertical).width_request(width).build();
+        // The label asks for all the width there is: not wider than the face.
+        let all = gtk::Box::builder().orientation(gtk::Orientation::Vertical).width_request(width).hexpand(false).halign(gtk::Align::Start).build();
         let add = gtk::Button::builder().label("Add Name").halign(gtk::Align::Center).css_classes(["pickone", "outline", "addname"]).build();
         crate::dialogs::named(&add, "Name this person");
         let me = self.clone();
