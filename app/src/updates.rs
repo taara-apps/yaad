@@ -24,7 +24,7 @@ fn source() -> String {
 async fn look(ui: &Rc<Ui>) -> Result<Option<Release>, String> {
     ui.settings.borrow_mut().checked = glib::real_time() / 1_000_000;
     ui.settings.borrow().save();
-    gio::spawn_blocking(|| yaad_update::newer(&source(), NOW)).await.unwrap_or_else(|_| Err("Something went wrong.".into()))
+    gio::spawn_blocking(|| crate::web::newer(&source(), NOW)).await.unwrap_or_else(|_| Err("Something went wrong.".into()))
 }
 
 /// When Yaad starts, and once an hour after that: is it time to look again?
@@ -156,8 +156,11 @@ impl Updates {
             if auto.is_active() {
                 d.ui.settings.borrow_mut().updates = true;
                 d.ui.settings.borrow_mut().internet = true;
+                d.ui.settings.borrow().save();
             }
-            d.look();
+            if crate::web::may(&d.ui, "check for updates") {
+                d.look();
+            }
         });
     }
 

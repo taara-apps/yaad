@@ -28,6 +28,7 @@ mod turned;
 mod ui;
 mod updates;
 mod viewer;
+mod web;
 mod work;
 mod wrap;
 

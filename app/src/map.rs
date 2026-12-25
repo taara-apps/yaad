@@ -587,7 +587,7 @@ impl Map {
             glib::spawn_future_local(async move {
                 let dir = cache();
                 let got = gio::spawn_blocking(move || {
-                    let b = yaad_streets::piece(yaad_streets::FROM, p, &dir)?;
+                    let b = crate::web::street(p, &dir)?;
                     gdk::Texture::from_bytes(&glib::Bytes::from_owned(b)).map_err(|e| e.to_string())
                 });
                 let got = got.await.unwrap_or_else(|_| Err("Something went wrong.".into()));

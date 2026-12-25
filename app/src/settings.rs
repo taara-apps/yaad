@@ -130,6 +130,12 @@ impl Settings {
     }
 
     pub fn load() -> Settings {
+        let s = Settings::read();
+        crate::web::set(s.internet);
+        s
+    }
+
+    fn read() -> Settings {
         let Ok(text) = std::fs::read_to_string(file()) else {
             return Settings::default();
         };
@@ -149,6 +155,7 @@ impl Settings {
     }
 
     pub fn save(&self) {
+        crate::web::set(self.internet);
         let write = || -> std::io::Result<()> {
             let to = file();
             std::fs::create_dir_all(to.parent().expect("in a folder"))?;

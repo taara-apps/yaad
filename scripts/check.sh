@@ -9,6 +9,11 @@ for toml in bricks/*/Cargo.toml; do
     exit 1
   fi
 done
+# One way to the web: app/src/web.rs, which asks "Use the Internet" first.
+if grep -rnE 'yaad_fetch::fetch\(|yaad_update::newer\(|yaad_streets::piece\(|ureq|TcpStream' app/src app/Cargo.toml | grep -v '^app/src/web.rs:'; then
+  echo "This goes around app/src/web.rs" >&2
+  exit 1
+fi
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --all-targets --no-default-features -- -D warnings
 # ONNX Runtime sends no reports to Microsoft from here.

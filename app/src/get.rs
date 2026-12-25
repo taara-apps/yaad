@@ -167,6 +167,10 @@ pub fn choose(ui: &Rc<Ui>, job: &'static str, set: Option<&'static Set>) {
     if ui.fetch.now.get().is_some() {
         return;
     }
+    let what = format!("download {}", set.name);
+    if !crate::web::may(ui, &what) {
+        return;
+    }
     let stop = Arc::new(AtomicBool::new(false));
     ui.fetch.stop.replace(stop.clone());
     ui.fetch.now.set(Some(set));
@@ -176,7 +180,7 @@ pub fn choose(ui: &Rc<Ui>, job: &'static str, set: Option<&'static Set>) {
         let mut before = 0;
         for (wanted, to) in set.parts() {
             let mut last = 0;
-            yaad_fetch::fetch(&wanted, &to, &stop, |n| {
+            crate::web::fetch(&wanted, &to, &stop, |n| {
                 if n == wanted.size || n - last > 200_000 {
                     last = n;
                     let _ = tell.try_send(before + n);
@@ -206,7 +210,10 @@ pub fn choose(ui: &Rc<Ui>, job: &'static str, set: Option<&'static Set>) {
                 me.say(news, nothing);
                 choose(&me, job, Some(set));
             }
-            Ok(Err(yaad_fetch::Failed::Stopped)) => {}
+            // Says so if it's because the internet was turned off.
+            Ok(Err(yaad_fetch::Failed::Stopped)) => {
+                crate::web::may(&me, &what);
+            }
             Ok(Err(yaad_fetch::Failed::Because(e))) => {
                 let again = move |ui: &Rc<Ui>| choose(ui, job, Some(set));
                 me.tell(&format!("The download failed. {e}"), "Try Again", 10, again);

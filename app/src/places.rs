@@ -116,6 +116,8 @@ pub struct Places {
     /// Which photos the page shows, to do nothing when they are the same.
     mark: Cell<u64>,
     every: Cell<bool>,
+    /// Said that there are no streets, because the internet is off.
+    told: Cell<bool>,
     ui: RefCell<std::rc::Weak<Ui>>,
 }
 
@@ -183,7 +185,7 @@ impl Places {
             });
             Places {
                 view, page, map, whole, closer, further, credit, list,
-                here: RefCell::default(), photos: RefCell::default(), mark: Cell::default(), every: Cell::default(), ui: RefCell::default(),
+                here: RefCell::default(), photos: RefCell::default(), mark: Cell::default(), every: Cell::default(), told: Cell::default(), ui: RefCell::default(),
             }
         })
     }
@@ -288,7 +290,14 @@ impl Places {
         self.page.set_margin_end(side);
         self.page.set_margin_top(if phone { 16 } else { 24 });
         self.page.set_margin_bottom(if phone { 104 } else { 48 });
-        let streets = ui.settings.borrow().internet && ui.settings.borrow().streets;
+        let wants = ui.settings.borrow().streets;
+        let streets = wants && crate::web::on();
+        // Once, until it's on again. Not over the switch that turned it off.
+        if streets {
+            self.told.set(false);
+        } else if wants && ui.window.visible_dialog().is_none() && !self.told.replace(true) {
+            crate::web::may(ui, "download street maps");
+        }
         self.map.set_streets(streets);
         let state = ui.state.borrow();
         let mark = {

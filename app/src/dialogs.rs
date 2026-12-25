@@ -473,12 +473,13 @@ const TABS: [(&str, &str); 5] = [
     ("Advanced", "yaad-size-symbolic"),
 ];
 const MODELS: usize = 2;
+const PRIVACY: usize = 3;
 
 /// What people type for a setting that has another name.
 const ALSO: [(&str, &str); 21] = [
     ("Clean Up", "duplicates copies blurry similar screenshots space"),
     ("Memories", "stories trips birthday slideshow"),
-    ("Use the Internet", "online network offline map streets updates"),
+    ("Use the Internet", "online network offline web map streets updates download models"),
     ("Detailed Street Maps", "internet osm openstreetmap streets"),
     ("Places", "map location gps geo where"),
     ("Search in Your Own Words", "smart semantic meaning sentence siglip words"),
@@ -616,6 +617,15 @@ fn fits(typed: &str, setting: &str) -> bool {
 }
 
 pub fn preferences(ui: &Rc<Ui>) {
+    open(ui, 0);
+}
+
+/// The page with "Use the Internet".
+pub fn privacy(ui: &Rc<Ui>) {
+    open(ui, PRIVACY);
+}
+
+fn open(ui: &Rc<Ui>, tab: usize) {
     let vertical = gtk::Orientation::Vertical;
     let find = gtk::SearchEntry::builder().placeholder_text("Search settings").css_classes(["find"]).build();
     named(&find, "Search settings");
@@ -671,7 +681,7 @@ pub fn preferences(ui: &Rc<Ui>) {
             p.show();
         }
     });
-    me.show();
+    me.go(tab, None);
 
     let d = adw::Dialog::builder().title("Preferences").content_width(760).content_height(600).child(&whole).build();
     d.set_size_request(340, 240);
@@ -931,7 +941,7 @@ fn fill_privacy(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
         below.iter().for_each(|w| w.set_sensitive(on));
         me.later();
     });
-    list.append(&row("Use the Internet", "Yaad works without it. This is only for the services below.", Some(&all)));
+    list.append(&row("Use the Internet", "Yaad works without it. While this is off, nothing is downloaded: no models, maps or news of updates.", Some(&all)));
     list.append(&row("Detailed Street Maps", "Downloads the map of the places you look at. openstreetmap.org sees which part of the map that is, and your IP address, but not your photos.", Some(&map)));
     list.append(&row(crate::updates::AUTO, crate::updates::AUTO_ABOUT, Some(&update)));
     crate::share::rows(ui, &group(page, "When You Share"));
@@ -942,7 +952,7 @@ fn fill_privacy(ui: &Rc<Ui>, page: &gtk::Box, go: &Go) {
         group(page, "Locked Album").append(&row("PIN", "Opens the locked album. Nobody can reset it.", Some(change.upcast_ref())));
     }
     let go = go.clone();
-    ui.fetching.replace(Some(Box::new(move || go(3, None))));
+    ui.fetching.replace(Some(Box::new(move || go(PRIVACY, None))));
 }
 
 // ---------------------------------------------------------- advanced
