@@ -11,6 +11,8 @@ for toml in bricks/*/Cargo.toml; do
 done
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+# ONNX Runtime sends no reports to Microsoft from here.
+export ORT_DISABLE_TELEMETRY=1
 cargo test --workspace
 # The same tests with ONNX Runtime, if scripts/get-onnxruntime.sh was run.
 for lib in "$PWD"/target/lib/yaad/libonnxruntime.so.*; do

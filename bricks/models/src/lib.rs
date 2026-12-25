@@ -25,6 +25,21 @@ mod slim;
 /// The version of `model.json` and the conversation in docs/models.md.
 pub const PROTOCOL: u64 = 1;
 
+/// ONNX Runtime reads this once, when it starts.
+const QUIET: &str = "ORT_DISABLE_TELEMETRY";
+
+/// ONNX Runtime 1.32 for Linux makes an id for the computer and sends reports
+/// to Microsoft. Asking it to stop after it has started is too late, so this
+/// comes first. Without it, `has_runtime` is false.
+///
+/// # Safety
+///
+/// Only at the start of the program, before any other thread.
+pub unsafe fn no_reports() {
+    // SAFETY: the caller says that this is the only thread.
+    unsafe { std::env::set_var(QUIET, "1") };
+}
+
 /// A model in its folder.
 #[derive(Clone, Debug)]
 pub struct Pack {

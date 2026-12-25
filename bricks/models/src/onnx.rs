@@ -204,6 +204,11 @@ fn runtime() -> Option<&'static (Environment, String)> {
         ))
     };
     let find = || {
+        // Rather no ONNX Runtime than one that sends reports.
+        if std::env::var_os(crate::QUIET).is_none_or(|v| v != "1") {
+            eprintln!("yaad: ONNX Runtime stays off: its reports to Microsoft were not turned off first");
+            return None;
+        }
         places()
             .iter()
             .find_map(|f| open(f).inspect_err(|e| eprintln!("yaad: {e}")).ok())

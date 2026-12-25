@@ -40,6 +40,8 @@ use gtk::glib;
 pub const APP_ID: &str = "io.github.taara_apps.Yaad";
 
 fn main() -> glib::ExitCode {
+    // SAFETY: nothing has started yet.
+    unsafe { yaad_models::no_reports() };
     gentle::start();
     if let Some(done) = photo::only_one() {
         return if done { glib::ExitCode::SUCCESS } else { glib::ExitCode::FAILURE };
