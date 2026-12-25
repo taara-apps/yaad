@@ -3,6 +3,7 @@ name = "yaad-edit"
 description = "Changes a copy of a photo: light, colours, a crop, and marks on top"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

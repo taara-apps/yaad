@@ -3,6 +3,7 @@ name = "yaad-fetch"
 description = "Downloads one file, and keeps it only if it's exactly the right one"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

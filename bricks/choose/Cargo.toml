@@ -3,5 +3,6 @@ name = "yaad-choose"
 description = "Looks at the computer, and chooses the models that suit it"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true

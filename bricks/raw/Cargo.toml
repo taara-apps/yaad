@@ -3,6 +3,7 @@ name = "yaad-raw"
 description = "Develops RAW photos: from what the sensor saw to a picture"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

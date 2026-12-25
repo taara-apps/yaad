@@ -3,6 +3,7 @@ name = "yaad-streets"
 description = "Pieces of the street map, from OpenStreetMap, kept for a while"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

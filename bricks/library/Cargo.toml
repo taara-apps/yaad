@@ -3,6 +3,7 @@ name = "yaad-library"
 description = "Remembers photos, favourites, albums, Trash and what was learned"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

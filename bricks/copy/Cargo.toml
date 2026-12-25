@@ -3,6 +3,7 @@ name = "yaad-copy"
 description = "Gives a copy of a photo what the original says about itself, with or without the place"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

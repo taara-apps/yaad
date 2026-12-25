@@ -3,6 +3,7 @@ name = "yaad-tidy"
 description = "Sees what is alike, blurry or a certain colour, without a model"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

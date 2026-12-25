@@ -3,6 +3,7 @@ name = "yaad-import"
 description = "Copies photos into the library, without those that are there already"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

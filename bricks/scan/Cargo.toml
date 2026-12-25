@@ -3,6 +3,7 @@ name = "yaad-scan"
 description = "Finds photos in folders and reads their date, place and camera"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

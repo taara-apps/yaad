@@ -3,6 +3,7 @@ name = "yaad-place"
 description = "Says where a photo was taken, and draws the world, without the internet"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

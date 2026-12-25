@@ -3,6 +3,7 @@ name = "yaad-vault"
 description = "Keeps files behind a password, in the age format"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

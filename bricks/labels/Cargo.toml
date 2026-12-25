@@ -3,6 +3,7 @@ name = "yaad-labels"
 description = "Writes what is known about a photo to an XMP file beside it"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

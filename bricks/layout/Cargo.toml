@@ -3,6 +3,7 @@ name = "yaad-layout"
 description = "Lays photos of any shape out to fill the width"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
